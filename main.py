@@ -505,3 +505,46 @@ def list_history(limit: int = Query(20, ge=1, le=100)):
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+
+
+
+
+
+
+
+
+
+
+@app.get("/api/pipeline-info")
+def get_pipeline_info():
+    """Returns information about the PolyGen generation pipeline."""
+
+    return {
+        "success": True,
+        "project": "PolyGen",
+        "pipeline_stages": [
+            {
+                "stage": 1,
+                "name": "3D Model Generation",
+                "status": "available"
+            },
+            {
+                "stage": 2,
+                "name": "Texture Generation",
+                "status": "available"
+            },
+            {
+                "stage": 3,
+                "name": "Mesh Processing",
+                "status": "available"
+            },
+            {
+                "stage": 4,
+                "name": "UV Unwrapping",
+                "status": "available"
+            }
+        ],
+        "supported_format": "OBJ",
+        "message": "PolyGen pipeline information retrieved successfully"
+    }
+
