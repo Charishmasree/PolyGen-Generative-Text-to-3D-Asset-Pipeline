@@ -84,6 +84,7 @@ body {
   font-weight: 700;
   letter-spacing: -0.02em;
   background: linear-gradient(to right, #ffffff, #94a3b8);
+  background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
@@ -948,6 +949,263 @@ body {
 .download-btn.secondary:hover {
   background: rgba(56, 189, 248, 0.25);
   color: #ffffff;
+}
+
+/* Week 3: Mesh Optimization (QEM) Card */
+.optimization-card,
+.pbr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.opt-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.opt-input-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.opt-input-row label {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.opt-number-input {
+  width: 140px;
+  background-color: rgba(10, 13, 20, 0.75);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  color: var(--text-main);
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-align: right;
+  outline: none;
+}
+
+.opt-number-input:focus {
+  border-color: var(--border-focus);
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.checkbox-row input[type="checkbox"] {
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+
+.optimize-btn {
+  background: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%);
+  color: white;
+  border: none;
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(14, 165, 233, 0.3);
+  transition: all 0.2s ease;
+}
+
+.optimize-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%);
+  transform: translateY(-1px);
+}
+
+.optimize-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.opt-results-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color);
+}
+
+.opt-stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.stat-val.highlight-cyan {
+  color: #38bdf8;
+}
+
+.stat-val.highlight-green {
+  color: #10b981;
+}
+
+.compare-toggle-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.compare-toggle-row .setting-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.compare-btn-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 6px;
+}
+
+.compare-btn {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.compare-btn:hover {
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--text-main);
+}
+
+.compare-btn.active {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.compare-label-pill {
+  background: rgba(17, 23, 38, 0.88);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #e2e8f0;
+  white-space: nowrap;
+}
+
+/* Week 3: PBR Material Controls */
+.pbr-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.slider-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.slider-label-row code {
+  color: #7dd3fc;
+  font-family: monospace;
+  font-size: 0.76rem;
+}
+
+.pbr-range {
+  width: 100%;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+.pbr-maps-status {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}
+
+.pbr-maps-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.mini-action-btn {
+  background: rgba(99, 102, 241, 0.18);
+  border: 1px solid rgba(99, 102, 241, 0.4);
+  color: #c7d2fe;
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.mini-action-btn:hover:not(:disabled) {
+  background: rgba(99, 102, 241, 0.35);
+  color: white;
+}
+
+.pbr-map-badges {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.pbr-map-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 0.72rem;
+  border: 1px solid var(--border-color);
+  background: rgba(10, 13, 20, 0.45);
+}
+
+.pbr-map-chip.present span {
+  color: var(--text-muted);
+}
+
+.pbr-map-chip.present strong {
+  color: #34d399;
+  font-weight: 600;
+}
+
+.pbr-map-chip.missing span {
+  color: var(--text-dim);
+}
+
+.pbr-map-chip.missing strong {
+  color: var(--text-dim);
+  font-weight: 500;
 }
 
 @keyframes spin {

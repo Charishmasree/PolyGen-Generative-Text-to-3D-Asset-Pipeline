@@ -5,21 +5,21 @@ automatic UV unwrapping, model file serving, history listing, and health checks.
 """
 
 import os
-import re
 import time
 import logging
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, Dict, Any
 
 from fastapi import FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from generate_3d import generate_3d_model, MODELS_DIR, OUTPUTS_DIR, BACKEND_MODELS_DIR
-from texture_generator import generate_texture, TEXTURES_DIR
+from texture_generator import generate_texture, generate_pbr_maps, TEXTURES_DIR
 from mesh_processor import process_and_unwrap_mesh, PROCESSED_DIR, XATLAS_AVAILABLE
+from mesh_optimizer import optimize_mesh_file, OPTIMIZED_DIR
 
 # Logging setup
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -27,8 +27,8 @@ logger = logging.getLogger("polygen.api")
 
 app = FastAPI(
     title="PolyGen - Generative Text-to-3D Asset Pipeline",
-    description="API for converting textual descriptions into fully textured, UV-unwrapped 3D assets.",
-    version="2.0.0"
+    description="API for converting textual descriptions into decimated, UV-unwrapped, PBR-textured 3D assets.",
+    version="3.0.0"
 )
 
 # CORS setup for frontend clients (React Vite on 5173, etc.)
@@ -105,6 +105,20 @@ class FullAssetRequest(BaseModel):
     provider: Optional[str] = Field("auto", description="3D Model generation provider")
 
 
+class OptimizeMeshRequest(BaseModel):
+    mesh_filename: str = Field(..., description="Filename of the OBJ mesh to optimize")
+    target_faces: Optional[int] = Field(10000, ge=4, le=1000000, description="Target polygon/face count")
+    target_reduction: Optional[float] = Field(None, gt=0.0, lt=1.0, description="Optional reduction fraction (e.g. 0.5 = 50% reduction)")
+    reunwrap_uvs: Optional[bool] = Field(True, description="Automatically re-unwrap UVs after QEM decimation")
+    texture_filename: Optional[str] = Field(None, description="Optional texture PNG filename to keep linked in MTL")
+
+
+class GeneratePBRRequest(BaseModel):
+    texture_filename: str = Field(..., description="Existing albedo texture filename in outputs/textures/")
+    prompt: Optional[str] = Field("", description="Optional material prompt hints")
+    model_id: Optional[str] = Field(None, description="Optional model identifier prefix")
+
+
 # =====================================================================
 # Static File Mounting & UI Route
 # =====================================================================
@@ -122,16 +136,19 @@ def root():
         return FileResponse(str(index_file))
     return {
         "service": "PolyGen Generative Text-to-3D Asset Pipeline",
-        "version": "2.0.0",
+        "version": "3.0.0",
         "docs_url": "/docs",
         "endpoints": {
             "generate_3d": "POST /api/generate",
             "generate_texture": "POST /api/generate-texture",
+            "generate_pbr_maps": "POST /api/generate-pbr-maps",
             "process_mesh": "POST /api/process-mesh",
+            "optimize_mesh": "POST /api/optimize-mesh",
             "generate_full_asset": "POST /api/generate-full-asset",
             "models": "GET /api/models/{filename}",
             "textures": "GET /api/textures/{filename}",
             "processed": "GET /api/processed/{filename}",
+            "optimized": "GET /api/optimized/{filename}",
             "history": "GET /api/history",
             "health": "GET /api/health",
             "open_folder": "POST /api/open-folder"
@@ -165,15 +182,17 @@ def health_check():
     total_models = len(list(MODELS_DIR.glob("*.obj"))) + len(list(OUTPUTS_DIR.glob("*.obj")))
     total_textures = len(list(TEXTURES_DIR.glob("*.png")))
     total_processed = len(list(PROCESSED_DIR.glob("*.obj")))
+    total_optimized = len(list(OPTIMIZED_DIR.glob("*.obj")))
 
     return {
         "status": "healthy",
         "service": "polygen-backend",
-        "version": "2.0.0",
+        "version": "3.0.0",
         "storage_stats": {
             "models_count": total_models,
             "textures_count": total_textures,
-            "processed_count": total_processed
+            "processed_count": total_processed,
+            "optimized_count": total_optimized
         },
         "providers": {
             "3d_mesh_generator": {
@@ -184,11 +203,15 @@ def health_check():
             "texture_generator": {
                 "stability_ai_api": "active" if stability_ready else "not_configured",
                 "huggingface_api": "active" if hf_ready else "not_configured",
-                "semantic_procedural_synthesizer": "active (offline fallback ready)"
+                "semantic_procedural_synthesizer": "active (offline fallback ready)",
+                "pbr_maps": "active (normal, roughness, metalness)"
             },
             "mesh_processor": {
                 "trimesh": "active",
                 "xatlas_uv_unwrapping": "active" if XATLAS_AVAILABLE else "cylindrical_projection_fallback"
+            },
+            "mesh_optimizer": {
+                "qem_decimation": "active (Garland-Heckbert QEM)"
             }
         },
         "timestamp": time.time()
@@ -376,12 +399,18 @@ def api_generate_full_asset(req: FullAssetRequest):
             resolution=1024
         )
 
-        # Step 3: UV Unwrap & Bind Texture in Processed Mesh
+        # Step 3: UV Unwrap & Bind Texture + PBR maps in Processed Mesh
         texture_relative = f"../textures/{tex_res['texture_filename']}"
+        pbr_rel_maps = {
+            "normal": f"../textures/{tex_res['normal_filename']}" if tex_res.get("normal_filename") else None,
+            "roughness": f"../textures/{tex_res['roughness_filename']}" if tex_res.get("roughness_filename") else None,
+            "metalness": f"../textures/{tex_res['metalness_filename']}" if tex_res.get("metalness_filename") else None,
+        }
         proc_res = process_and_unwrap_mesh(
             input_obj_path=raw_mesh_path,
             texture_relative_path=texture_relative,
-            material_name="PolyGenPBRMaterial"
+            material_name="PolyGenPBRMaterial",
+            pbr_maps=pbr_rel_maps
         )
 
         total_time_ms = round((time.time() - start_time) * 1000, 2)
@@ -395,11 +424,16 @@ def api_generate_full_asset(req: FullAssetRequest):
                     "filename": model_res["filename"],
                     "url": model_res["model_url"],
                     "vertex_count": model_res["metadata"]["vertex_count"],
+                    "face_count": model_res["metadata"]["face_count"],
                     "provider": model_res["metadata"]["provider"]
                 },
                 "texture_generation": {
                     "filename": tex_res["texture_filename"],
                     "url": tex_res["texture_url"],
+                    "normal_url": tex_res.get("normal_url"),
+                    "roughness_url": tex_res.get("roughness_url"),
+                    "metalness_url": tex_res.get("metalness_url"),
+                    "pbr_maps_generated": tex_res.get("pbr_maps_generated", False),
                     "provider": tex_res["provider"],
                     "is_ai_fallback": tex_res["is_ai_fallback"],
                     "status_message": tex_res["status_message"],
@@ -411,6 +445,7 @@ def api_generate_full_asset(req: FullAssetRequest):
                     "download_url": f"/api/processed/{proc_res['filename']}?download=true",
                     "unwrapping_method": proc_res["unwrapping_method"],
                     "processed_vertices": proc_res["processed_stats"]["vertex_count"],
+                    "processed_faces": proc_res["processed_stats"]["face_count"],
                     "processed_uvs": proc_res["processed_stats"]["uv_count"]
                 }
             },
@@ -420,6 +455,12 @@ def api_generate_full_asset(req: FullAssetRequest):
                 "obj_download_url": f"/api/processed/{proc_res['filename']}?download=true",
                 "texture_filename": tex_res["texture_filename"],
                 "texture_url": tex_res["texture_url"],
+                "normal_filename": tex_res.get("normal_filename"),
+                "normal_url": tex_res.get("normal_url"),
+                "roughness_filename": tex_res.get("roughness_filename"),
+                "roughness_url": tex_res.get("roughness_url"),
+                "metalness_filename": tex_res.get("metalness_filename"),
+                "metalness_url": tex_res.get("metalness_url"),
                 "mtl_filename": proc_res["mtl_filename"],
                 "mtl_url": f"/api/processed/{proc_res['mtl_filename']}",
             },
@@ -467,12 +508,102 @@ def get_processed_mesh_file(filename: str, download: bool = Query(False)):
     return FileResponse(path=file_path, media_type="text/plain; charset=utf-8", headers=headers)
 
 
+# =====================================================================
+# Week 3 Endpoints: QEM Mesh Decimation & PBR Material Maps
+# =====================================================================
+
+@app.post("/api/optimize-mesh")
+def api_optimize_mesh(req: OptimizeMeshRequest):
+    """
+    Applies Garland & Heckbert QEM mesh decimation to optimize a 3D OBJ mesh,
+    reducing polygon count toward target_faces (or target_reduction) while preserving
+    shape and optional UV coordinates. Saves result to outputs/optimized/.
+    """
+    safe_mesh_name = Path(req.mesh_filename).name
+    candidates = [
+        PROCESSED_DIR / safe_mesh_name,
+        MODELS_DIR / safe_mesh_name,
+        OUTPUTS_DIR / safe_mesh_name,
+        BACKEND_MODELS_DIR / safe_mesh_name,
+        OPTIMIZED_DIR / safe_mesh_name,
+    ]
+    mesh_path = next((p for p in candidates if p.exists() and p.is_file()), None)
+
+    if not mesh_path:
+        raise HTTPException(status_code=404, detail=f"Mesh file '{safe_mesh_name}' not found.")
+
+    texture_rel = None
+    if req.texture_filename:
+        safe_tex = Path(req.texture_filename).name
+        if (TEXTURES_DIR / safe_tex).exists():
+            texture_rel = f"../textures/{safe_tex}"
+
+    try:
+        logger.info(
+            f"Optimizing mesh '{safe_mesh_name}' via QEM "
+            f"(target_faces={req.target_faces}, target_reduction={req.target_reduction})"
+        )
+        res = optimize_mesh_file(
+            input_obj_path=str(mesh_path),
+            target_faces=req.target_faces,
+            target_reduction=req.target_reduction,
+            reunwrap_uvs=True if req.reunwrap_uvs is None else req.reunwrap_uvs,
+            texture_relative_path=texture_rel,
+        )
+        return res
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.exception(f"Mesh optimization error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to optimize mesh: {str(e)}")
+
+
+@app.post("/api/generate-pbr-maps")
+def api_generate_pbr_maps(req: GeneratePBRRequest):
+    """
+    Derives Normal, Roughness, and Metalness PNG maps from an existing generated
+    albedo texture in outputs/textures/.
+    """
+    safe_tex = Path(req.texture_filename).name
+    tex_path = TEXTURES_DIR / safe_tex
+    if not tex_path.exists() or not tex_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Source texture '{safe_tex}' not found.")
+
+    try:
+        return generate_pbr_maps(
+            albedo_path=str(tex_path),
+            prompt=req.prompt or "",
+            model_id=req.model_id,
+        )
+    except Exception as e:
+        logger.exception(f"PBR map generation error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate PBR maps: {str(e)}")
+
+
+@app.get("/api/optimized/{filename}")
+def get_optimized_mesh_file(filename: str, download: bool = Query(False)):
+    """Serves QEM-optimized OBJ and MTL files from outputs/optimized/."""
+    safe_filename = Path(filename).name
+    if not (safe_filename.endswith(".obj") or safe_filename.endswith(".mtl")):
+        raise HTTPException(status_code=400, detail="Only .obj and .mtl files are accessible.")
+
+    file_path = OPTIMIZED_DIR / safe_filename
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Optimized model '{safe_filename}' not found.")
+
+    headers = {"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=3600"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{safe_filename}"'
+
+    return FileResponse(path=file_path, media_type="text/plain; charset=utf-8", headers=headers)
+
+
 @app.get("/api/history")
 def list_history(limit: int = Query(20, ge=1, le=100)):
     """
     List recently generated 3D models with metadata.
     """
-    files = list(MODELS_DIR.glob("*.obj")) + list(PROCESSED_DIR.glob("*.obj"))
+    files = list(MODELS_DIR.glob("*.obj")) + list(PROCESSED_DIR.glob("*.obj")) + list(OPTIMIZED_DIR.glob("*.obj"))
     files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
 
     history = []
@@ -483,12 +614,42 @@ def list_history(limit: int = Query(20, ge=1, le=100)):
         seen.add(f.name)
         st = f.stat()
         is_processed = f.parent.name == "processed"
+        is_optimized = f.parent.name == "optimized"
+        base_id = f.stem
+        for suffix in ("_processed", "_optimized"):
+            if base_id.endswith(suffix):
+                base_id = base_id[:-len(suffix)]
+                break
+
+        tex_candidate = TEXTURES_DIR / f"{base_id}_texture.png"
+        norm_candidate = TEXTURES_DIR / f"{base_id}_normal.png"
+        rough_candidate = TEXTURES_DIR / f"{base_id}_roughness.png"
+        metal_candidate = TEXTURES_DIR / f"{base_id}_metalness.png"
+
+        has_texture = tex_candidate.exists() and tex_candidate.is_file()
+        has_normal = norm_candidate.exists() and norm_candidate.is_file()
+        has_rough = rough_candidate.exists() and rough_candidate.is_file()
+        has_metal = metal_candidate.exists() and metal_candidate.is_file()
+
+        if is_optimized:
+            model_url = f"/api/optimized/{f.name}"
+        elif is_processed:
+            model_url = f"/api/processed/{f.name}"
+        else:
+            model_url = f"/api/models/{f.name}"
+
         history.append({
             "model_id": f.stem,
             "filename": f.name,
             "is_processed": is_processed,
-            "model_url": f"/api/processed/{f.name}" if is_processed else f"/api/models/{f.name}",
-            "download_url": f"/api/processed/{f.name}?download=true" if is_processed else f"/api/models/{f.name}?download=true",
+            "is_optimized": is_optimized,
+            "model_url": model_url,
+            "download_url": f"{model_url}?download=true",
+            "texture_filename": tex_candidate.name if has_texture else None,
+            "texture_url": f"/api/textures/{tex_candidate.name}" if has_texture else None,
+            "normal_url": f"/api/textures/{norm_candidate.name}" if has_normal else None,
+            "roughness_url": f"/api/textures/{rough_candidate.name}" if has_rough else None,
+            "metalness_url": f"/api/textures/{metal_candidate.name}" if has_metal else None,
             "file_size": st.st_size,
             "created_at": st.st_mtime,
         })
@@ -505,46 +666,3 @@ def list_history(limit: int = Query(20, ge=1, le=100)):
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
-
-
-
-
-
-
-
-
-
-
-@app.get("/api/pipeline-info")
-def get_pipeline_info():
-    """Returns information about the PolyGen generation pipeline."""
-
-    return {
-        "success": True,
-        "project": "PolyGen",
-        "pipeline_stages": [
-            {
-                "stage": 1,
-                "name": "3D Model Generation",
-                "status": "available"
-            },
-            {
-                "stage": 2,
-                "name": "Texture Generation",
-                "status": "available"
-            },
-            {
-                "stage": 3,
-                "name": "Mesh Processing",
-                "status": "available"
-            },
-            {
-                "stage": 4,
-                "name": "UV Unwrapping",
-                "status": "available"
-            }
-        ],
-        "supported_format": "OBJ",
-        "message": "PolyGen pipeline information retrieved successfully"
-    }
-

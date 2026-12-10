@@ -1,0 +1,174 @@
+"""
+PolyGen - Week 3 Test Suite: QEM Decimation, Mesh Optimization & PBR Material System
+Tests:
+1. Generate a 3D model using the Week 1 pipeline & verify original polygon count.
+2. Apply Garland & Heckbert QEM decimation to reduce polygons while preserving shape & original file.
+3. Benchmark QEM decimation on a dense ~500,000-polygon mesh down to ~10,000 polygons.
+4. Generate Albedo, Normal, Roughness, and Metalness PBR texture maps & verify PNG files.
+5. Test Week 3 FastAPI endpoints (/api/optimize-mesh, /api/generate-pbr-maps, /api/generate-full-asset, /api/optimized/*).
+6. Test error handling for missing files and invalid target polygon counts.
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import numpy as np
+import trimesh
+from PIL import Image
+from fastapi import HTTPException
+
+from generate_3d import generate_3d_model
+from texture_generator import generate_texture, generate_pbr_maps
+from mesh_optimizer import optimize_mesh_file, decimate_mesh_qem, OPTIMIZED_DIR
+from main import (
+    api_optimize_mesh,
+    api_generate_pbr_maps,
+    api_generate_full_asset,
+    get_optimized_mesh_file,
+    health_check,
+    OptimizeMeshRequest,
+    GeneratePBRRequest,
+    FullAssetRequest,
+)
+
+
+def run_week3_tests():
+    print("===================================================================")
+    print("   PolyGen Week 3 Test Suite: QEM Optimization & PBR Materials")
+    print("===================================================================\n")
+
+    prompt = "A rusty medieval broadsword with a glowing blue sapphire in the hilt."
+
+    # Test 1: Generate base 3D model & inspect original polygon count
+    print("[TEST 1/6] Generating Base 3D Model & Checking Original Polygon Count...")
+    gen_res = generate_3d_model(prompt, style="realistic")
+    assert gen_res["success"] is True
+    orig_path = Path(gen_res["file_path"])
+    assert orig_path.exists()
+    orig_faces = gen_res["metadata"]["face_count"]
+    orig_mtime = orig_path.stat().st_mtime
+    orig_mesh = trimesh.load(str(orig_path), file_type="obj", force="mesh", process=False)
+    print(f" -> Generated: {gen_res['filename']} ({orig_faces} polygons, {gen_res['metadata']['vertex_count']} vertices)")
+    print(" [PASS] Base 3D model generated.\n")
+
+    # Test 2: QEM Mesh Decimation on generated model + original preservation
+    print("[TEST 2/6] Running QEM Mesh Decimation on Generated Model...")
+    opt_res = optimize_mesh_file(
+        input_obj_path=str(orig_path),
+        target_reduction=0.5,
+        reunwrap_uvs=True,
+    )
+    assert opt_res["success"] is True
+    opt_faces = opt_res["stats"]["optimized_polygons"]
+    assert opt_faces < orig_faces, f"Expected optimized faces ({opt_faces}) < original ({orig_faces})"
+    assert opt_res["stats"]["reduction_percentage"] > 0.0
+    assert Path(opt_res["optimized_mesh_path"]).exists()
+    assert orig_path.stat().st_mtime == orig_mtime, "Original mesh file should not be modified!"
+    assert opt_res["has_uvs"] is True
+
+    opt_mesh = trimesh.load(opt_res["optimized_mesh_path"], file_type="obj", force="mesh", process=False)
+    orig_extents = orig_mesh.bounds[1] - orig_mesh.bounds[0]
+    opt_extents = opt_mesh.bounds[1] - opt_mesh.bounds[0]
+    extent_diff = float(np.max(np.abs(orig_extents - opt_extents)))
+    assert extent_diff < 0.15, f"Shape bounds drifted too much: {extent_diff}"
+    print(f" -> Optimized: {opt_res['optimized_filename']} ({orig_faces} -> {opt_faces} polygons, -{opt_res['stats']['reduction_percentage']}%)")
+    print(f" -> Shape bounds preserved (max extent diff: {extent_diff:.4f}), UV atlas preserved: {opt_res['has_uvs']}")
+    print(" [PASS] QEM optimization verified.\n")
+
+    # Test 3: Dense ~500,000-polygon mesh -> ~10,000 polygons QEM benchmark
+    print("[TEST 3/6] Testing Dense Mesh Decimation (~500,000 -> ~10,000 Polygons)...")
+    dense_sphere = trimesh.creation.uv_sphere(radius=1.0, count=[355, 355])
+    dense_faces = len(dense_sphere.faces)
+    assert dense_faces >= 500000
+    decimated_sphere, qem_method = decimate_mesh_qem(dense_sphere, target_faces=10000)
+    dec_faces = len(decimated_sphere.faces)
+    red_pct = round((1.0 - dec_faces / dense_faces) * 100.0, 2)
+    vol_ratio = decimated_sphere.volume / dense_sphere.volume
+    assert 9500 <= dec_faces <= 10500, f"Expected ~10000 faces, got {dec_faces}"
+    assert 0.98 <= vol_ratio <= 1.02, f"Expected shape volume preservation, ratio={vol_ratio}"
+    print(f" -> Dense mesh simplified: {dense_faces:,} -> {dec_faces:,} polygons (-{red_pct}%) via {qem_method}")
+    print(f" -> Volume preservation ratio: {vol_ratio:.4f}")
+    print(" [PASS] 500k -> 10k QEM simplification verified.\n")
+
+    # Test 4: PBR Material Map Generation (Albedo, Normal, Roughness, Metalness)
+    print("[TEST 4/6] Generating & Validating PBR Maps (Normal, Roughness, Metalness)...")
+    tex_res = generate_texture(
+        prompt=prompt,
+        model_id=f"w3_{gen_res['model_id']}",
+        mesh_path=str(orig_path),
+        resolution=1024,
+        include_pbr=True,
+    )
+    assert tex_res["success"] is True
+    assert tex_res["pbr_maps_generated"] is True
+    for key in ["texture_filename", "normal_filename", "roughness_filename", "metalness_filename"]:
+        fname = tex_res[key]
+        assert fname is not None, f"Missing {key}"
+        fpath = Path(tex_res["texture_path"]).parent / fname
+        assert fpath.exists(), f"File missing on disk: {fpath}"
+        im = Image.open(fpath)
+        assert im.size == (1024, 1024)
+    print(f" -> Albedo:    {tex_res['texture_filename']} (1024x1024 RGB)")
+    print(f" -> Normal:    {tex_res['normal_filename']} (1024x1024 Tangent RGB)")
+    print(f" -> Roughness: {tex_res['roughness_filename']} (1024x1024 Grayscale)")
+    print(f" -> Metalness: {tex_res['metalness_filename']} (1024x1024 Grayscale)")
+    print(" [PASS] Real PBR texture maps verified on disk.\n")
+
+    # Test 5: Week 3 FastAPI Endpoints Integration
+    print("[TEST 5/6] Testing Week 3 FastAPI Endpoints...")
+    h = health_check()
+    assert h["providers"]["mesh_optimizer"]["qem_decimation"].startswith("active")
+
+    full_res = api_generate_full_asset(FullAssetRequest(prompt=prompt, style="realistic"))
+    assert full_res["success"] is True
+    assert full_res["final_asset"]["normal_url"] is not None
+    assert full_res["final_asset"]["roughness_url"] is not None
+    assert full_res["final_asset"]["metalness_url"] is not None
+
+    api_opt = api_optimize_mesh(
+        OptimizeMeshRequest(
+            mesh_filename=full_res["final_asset"]["obj_filename"],
+            target_faces=120,
+            reunwrap_uvs=True,
+            texture_filename=full_res["final_asset"]["texture_filename"],
+        )
+    )
+    assert api_opt["success"] is True
+    assert api_opt["stats"]["optimized_polygons"] <= 120
+
+    f_opt = get_optimized_mesh_file(api_opt["optimized_filename"])
+    assert Path(f_opt.path).exists()
+
+    pbr_only = api_generate_pbr_maps(
+        GeneratePBRRequest(texture_filename=full_res["final_asset"]["texture_filename"], prompt=prompt)
+    )
+    assert pbr_only["success"] is True
+    print(f" -> Full Asset -> Optimized via API: {api_opt['optimized_filename']} ({api_opt['stats']['original_polygons']} -> {api_opt['stats']['optimized_polygons']} polygons)")
+    print(" [PASS] FastAPI Week 3 endpoints verified.\n")
+
+    # Test 6: Error Handling
+    print("[TEST 6/6] Testing Week 3 Error Handling...")
+    try:
+        api_optimize_mesh(OptimizeMeshRequest(mesh_filename="does_not_exist_999.obj", target_faces=100))
+        assert False, "Should have raised 404"
+    except HTTPException as e:
+        assert e.status_code == 404
+        print(" -> Missing mesh correctly returned HTTP 404.")
+
+    try:
+        optimize_mesh_file(str(orig_path), target_faces=0)
+        assert False, "Should have raised ValueError"
+    except ValueError:
+        print(" -> Invalid target_faces=0 correctly raised ValueError.")
+
+    print(" [PASS] Error handling verified.\n")
+
+    print("===================================================================")
+    print("  >>> ALL WEEK 3 TESTS PASSED SUCCESSFULLY (6/6)! <<<")
+    print("===================================================================")
+
+
+if __name__ == "__main__":
+    run_week3_tests()
