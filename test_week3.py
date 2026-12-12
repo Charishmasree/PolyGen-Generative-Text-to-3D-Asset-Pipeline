@@ -426,3 +426,197 @@ def run_week3_tests():
 if __name__ == "__main__":
     run_week3_tests()
 
+
+
+
+# =====================================================================
+# Week 2 Endpoints: Texture Generation & Mesh Processing
+# =====================================================================
+
+@app.post("/api/generate-texture")
+def api_generate_texture(req: GenerateTextureRequest):
+    """
+    Generate a texture image from a prompt (and optional mesh depth map guidance).
+    Saves in outputs/textures/ and returns metadata.
+    """
+    clean_prompt = req.prompt.strip()
+    if not clean_prompt:
+        raise HTTPException(status_code=400, detail="Texture prompt cannot be empty.")
+
+    mesh_path = None
+    if req.mesh_filename:
+        safe_name = Path(req.mesh_filename).name
+        candidates = [MODELS_DIR / safe_name, OUTPUTS_DIR / safe_name, PROCESSED_DIR / safe_name]
+        mesh_path = next((str(p) for p in candidates if p.exists()), None)
+
+    try:
+        logger.info(f"Generating texture for prompt: '{clean_prompt}'")
+        res = generate_texture(
+            prompt=clean_prompt,
+            model_id=req.model_id,
+            mesh_path=mesh_path,
+            resolution=req.resolution or 1024
+        )
+        return res
+    except Exception as e:
+        logger.exception(f"Texture generation error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate texture: {str(e)}")
+
+
+@app.post("/api/process-mesh")
+def api_process_mesh(req: ProcessMeshRequest):
+    """
+    Loads an existing OBJ mesh, validates topology, generates automatic UVs via xatlas,
+    links texture map into companion MTL, and saves processed asset in outputs/processed/.
+    """
+    safe_mesh_name = Path(req.mesh_filename).name
+    candidates = [
+        MODELS_DIR / safe_mesh_name,
+        OUTPUTS_DIR / safe_mesh_name,
+        BACKEND_MODELS_DIR / safe_mesh_name
+    ]
+    mesh_path = next((p for p in candidates if p.exists() and p.is_file()), None)
+
+    if not mesh_path:
+        raise HTTPException(status_code=404, detail=f"Mesh file '{safe_mesh_name}' not found.")
+
+    texture_rel = None
+    if req.texture_filename:
+        safe_tex = Path(req.texture_filename).name
+        texture_rel = f"../textures/{safe_tex}"
+
+    try:
+        logger.info(f"Processing mesh and generating UVs for: {safe_mesh_name}")
+        res = process_and_unwrap_mesh(
+            input_obj_path=str(mesh_path),
+            texture_relative_path=texture_rel,
+            material_name=req.material_name or "PolyGenMaterial"
+        )
+        res["processed_model_url"] = f"/api/processed/{res['filename']}"
+        res["download_url"] = f"/api/processed/{res['filename']}?download=true"
+        return res
+    except Exception as e:
+        logger.exception(f"Mesh processing error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to process mesh: {str(e)}")
+
+
+@app.post("/api/generate-full-asset")
+def api_generate_full_asset(req: FullAssetRequest):
+    """
+    Complete Week 2 End-to-End Pipeline:
+    1. Generates 3D model from prompt.
+    2. Renders depth map from mesh for ControlNet guidance.
+    3. Generates high-res texture using prompt and depth guidance.
+    4. Automatically UV-unwraps mesh, binds texture, and saves final textured asset.
+    """
+    clean_prompt = req.prompt.strip()
+    if not clean_prompt:
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
+
+    try:
+        start_time = time.time()
+        logger.info(f"=== Starting Full Asset Pipeline for: '{clean_prompt}' ===")
+
+        # Step 1: Generate 3D Model
+        model_res = generate_3d_model(prompt=clean_prompt, style=req.style or "realistic", provider=req.provider or "auto")
+        model_id = model_res["model_id"]
+        raw_mesh_path = model_res["file_path"]
+
+        # Step 2: Generate Texture (with depth guidance from generated mesh)
+        tex_res = generate_texture(
+            prompt=clean_prompt,
+            model_id=model_id,
+            mesh_path=raw_mesh_path,
+            resolution=1024
+        )
+
+        # Step 3: UV Unwrap & Bind Texture + PBR maps in Processed Mesh
+        texture_relative = f"../textures/{tex_res['texture_filename']}"
+        pbr_rel_maps = {
+            "normal": f"../textures/{tex_res['normal_filename']}" if tex_res.get("normal_filename") else None,
+            "roughness": f"../textures/{tex_res['roughness_filename']}" if tex_res.get("roughness_filename") else None,
+            "metalness": f"../textures/{tex_res['metalness_filename']}" if tex_res.get("metalness_filename") else None,
+        }
+        proc_res = process_and_unwrap_mesh(
+            input_obj_path=raw_mesh_path,
+            texture_relative_path=texture_relative,
+            material_name="PolyGenPBRMaterial",
+            pbr_maps=pbr_rel_maps
+        )
+
+        total_time_ms = round((time.time() - start_time) * 1000, 2)
+
+        return {
+            "success": True,
+            "model_id": model_id,
+            "prompt": clean_prompt,
+            "pipeline_stages": {
+                "3d_generation": {
+                    "filename": model_res["filename"],
+                    "url": model_res["model_url"],
+                    "vertex_count": model_res["metadata"]["vertex_count"],
+                    "face_count": model_res["metadata"]["face_count"],
+                    "provider": model_res["metadata"]["provider"]
+                },
+                "texture_generation": {
+                    "filename": tex_res["texture_filename"],
+                    "url": tex_res["texture_url"],
+                    "normal_url": tex_res.get("normal_url"),
+                    "roughness_url": tex_res.get("roughness_url"),
+                    "metalness_url": tex_res.get("metalness_url"),
+                    "pbr_maps_generated": tex_res.get("pbr_maps_generated", False),
+                    "provider": tex_res["provider"],
+                    "is_ai_fallback": tex_res["is_ai_fallback"],
+                    "status_message": tex_res["status_message"],
+                    "depth_guidance_used": tex_res["depth_guidance_used"],
+                },
+                "mesh_processing": {
+                    "filename": proc_res["filename"],
+                    "url": f"/api/processed/{proc_res['filename']}",
+                    "download_url": f"/api/processed/{proc_res['filename']}?download=true",
+                    "unwrapping_method": proc_res["unwrapping_method"],
+                    "processed_vertices": proc_res["processed_stats"]["vertex_count"],
+                    "processed_faces": proc_res["processed_stats"]["face_count"],
+                    "processed_uvs": proc_res["processed_stats"]["uv_count"]
+                }
+            },
+            "final_asset": {
+                "obj_filename": proc_res["filename"],
+                "obj_url": f"/api/processed/{proc_res['filename']}",
+                "obj_download_url": f"/api/processed/{proc_res['filename']}?download=true",
+                "texture_filename": tex_res["texture_filename"],
+                "texture_url": tex_res["texture_url"],
+                "normal_filename": tex_res.get("normal_filename"),
+                "normal_url": tex_res.get("normal_url"),
+                "roughness_filename": tex_res.get("roughness_filename"),
+                "roughness_url": tex_res.get("roughness_url"),
+                "metalness_filename": tex_res.get("metalness_filename"),
+                "metalness_url": tex_res.get("metalness_url"),
+                "mtl_filename": proc_res["mtl_filename"],
+                "mtl_url": f"/api/processed/{proc_res['mtl_filename']}",
+            },
+            "total_pipeline_time_ms": total_time_ms
+        }
+
+    except Exception as e:
+        logger.exception(f"Full asset pipeline error: {e}")
+        raise HTTPException(status_code=500, detail=f"Pipeline error: {str(e)}")
+
+
+@app.get("/api/textures/{filename}")
+def get_texture_file(filename: str, download: bool = Query(False)):
+    """Serves generated PNG texture maps from outputs/textures/."""
+    safe_filename = Path(filename).name
+    if not safe_filename.endswith(".png"):
+        raise HTTPException(status_code=400, detail="Only PNG textures are accessible.")
+
+    file_path = TEXTURES_DIR / safe_filename
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Texture '{safe_filename}' not found.")
+
+    headers = {"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=3600"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{safe_filename}"'
+
+    return
+
