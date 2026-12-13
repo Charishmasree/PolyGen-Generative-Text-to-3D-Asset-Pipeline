@@ -993,3 +993,42 @@ export default function App() {
     </div>
   );
 }
+
+
+
+
+
+
+
+
+
+function OptimizationSummary({ result }) {
+  if (!result) return null;
+
+  const original = Number(result.original_faces || 0);
+  const optimized = Number(result.optimized_faces || 0);
+
+  const reduction = original > 0
+    ? ((original - optimized) / original) * 100
+    : 0;
+
+  return (
+    <div className="optimization-summary">
+      <h3>Week 3 - Optimization Results</h3>
+
+      <p>Original Faces: {original}</p>
+      <p>Optimized Faces: {optimized}</p>
+
+      <p>
+        Polygon Reduction: {reduction.toFixed(2)}%
+      </p>
+
+      <p>
+        Status: {optimized < original
+          ? "Optimization Successful"
+          : "No Polygon Reduction"}
+      </p>
+    </div>
+  );
+}
+
