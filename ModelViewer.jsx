@@ -444,3 +444,71 @@ export default function ModelViewer({
   );
 }
 
+
+
+import React, { Suspense } from "react";
+import { Canvas, useLoader } from "@react-three/fiber";
+import {
+  OrbitControls,
+  Environment,
+  Center,
+  Html
+} from "@react-three/drei";
+import { useGLTF } from "@react-three/drei";
+import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader";
+
+function Loading() {
+  return (
+    <Html center>
+      <p>Loading 3D Model...</p>
+    </Html>
+  );
+}
+
+function GLBModel({ url }) {
+  const { scene } = useGLTF(url);
+  return <primitive object={scene.clone()} />;
+}
+
+function OBJModel({ url }) {
+  const object = useLoader(OBJLoader, url);
+  return <primitive object={object} />;
+}
+
+export default function ModelViewer({ modelUrl }) {
+  if (!modelUrl) {
+    return (
+      <div style={{ padding: "30px", textAlign: "center" }}>
+        Generate a 3D model to view it here.
+      </div>
+    );
+  }
+
+  const extension = modelUrl.split("?")[0].split(".").pop().toLowerCase();
+
+  return (
+    <div style={{ width: "100%", height: "450px" }}>
+      <Canvas camera={{ position: [0, 2, 5], fov: 50 }}>
+        <ambientLight intensity={0.7} />
+        <directionalLight position={[5, 5, 5]} intensity={1.5} />
+
+        <Suspense fallback={<Loading />}>
+          <Center>
+            {["glb", "gltf"].includes(extension) ? (
+              <GLBModel url={modelUrl} />
+            ) : extension === "obj" ? (
+              <OBJModel url={modelUrl} />
+            ) : (
+              <Html center>Unsupported 3D file format</Html>
+            )}
+          </Center>
+          <Environment preset="studio" />
+        </Suspense>
+
+        <OrbitControls makeDefault />
+      </Canvas>
+    </div>
+  );
+}
+
+
