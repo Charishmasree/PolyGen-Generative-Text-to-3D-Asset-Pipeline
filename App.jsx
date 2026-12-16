@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import ModelViewer from './components/ModelViewer';
 import { 
   Sparkles, 
@@ -7,6 +7,7 @@ import {
   Cpu, 
   Clock, 
   AlertCircle, 
+  CheckCircle2,
   History, 
   Wand2, 
   Shapes, 
@@ -17,7 +18,10 @@ import {
   Palette,
   Sliders,
   Scissors,
-  SplitSquareHorizontal
+  SplitSquareHorizontal,
+  Package,
+  Eye,
+  Upload
 } from 'lucide-react';
 
 const API_BASE =
@@ -37,16 +41,24 @@ const PRESET_PROMPTS = [
   { label: '🏡 Cottage House', prompt: 'a cozy low-poly house with pitched gable roof and chimney' },
 ];
 
+function formatFileSize(bytes) {
+  if (!bytes || bytes <= 0) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export default function App() {
   const [prompt, setPrompt] = useState('A rusty medieval broadsword with a glowing blue sapphire in the hilt.');
   const [style, setStyle] = useState('realistic');
   const [provider, setProvider] = useState('auto');
-  const [pipelineMode, setPipelineMode] = useState('full_asset'); // 'full_asset' (Week 2) | 'mesh_only' (Week 1)
+  const [pipelineMode, setPipelineMode] = useState('full_asset'); // 'full_asset' | 'mesh_only'
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState(null);
+  const [statusNotice, setStatusNotice] = useState(null); // { type: 'success' | 'info', text: string }
   const [currentModel, setCurrentModel] = useState(null);
   const [history, setHistory] = useState([]);
-  const [backendStatus, setBackendStatus] = useState('checking'); // 'online' | 'offline' | 'checking'
+  const [backendStatus, setBackendStatus] = useState('checking');
   const [liveStats, setLiveStats] = useState(null);
 
   // Week 3: QEM Mesh Optimization state
@@ -62,7 +74,13 @@ export default function App() {
   const [normalScale, setNormalScale] = useState(1.0);
   const [isGeneratingPBR, setIsGeneratingPBR] = useState(false);
 
-  // Check backend health on mount
+  // Week 4: Multi-format Export & Upload state
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportResult, setExportResult] = useState(null);
+  const [previewExported, setPreviewExported] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const fileInputRef = useRef(null);
+
   useEffect(() => {
     fetchBackendHealth();
     fetchHistory();
@@ -73,11 +91,7 @@ export default function App() {
     const timer = setTimeout(() => controller.abort(), 3000);
     try {
       const res = await fetch(`${API_BASE}/api/health`, { signal: controller.signal });
-      if (res.ok) {
-        setBackendStatus('online');
-      } else {
-        setBackendStatus('offline');
-      }
+      setBackendStatus(res.ok ? 'online' : 'offline');
     } catch {
       setBackendStatus('offline');
     } finally {
@@ -93,7 +107,7 @@ export default function App() {
         setHistory(data.models || []);
       }
     } catch {
-      // Backend may not be running yet
+      // Backend may be starting up
     }
   };
 
@@ -107,26 +121,22 @@ export default function App() {
 
     setIsGenerating(true);
     setError(null);
+    setStatusNotice(null);
     setOptimizationResult(null);
+    setExportResult(null);
+    setPreviewExported(false);
     setComparisonView('optimized');
 
     try {
       if (pipelineMode === 'full_asset') {
-        // Week 2 + Week 3 PBR: End-to-end Text-to-3D + UV Unwrapping + Texture & PBR Maps
         const res = await fetch(`${API_BASE}/api/generate-full-asset`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: cleanPrompt,
-            style,
-            provider
-          }),
+          body: JSON.stringify({ prompt: cleanPrompt, style, provider }),
         });
 
         const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.detail || `Server error (${res.status})`);
-        }
+        if (!res.ok) throw new Error(data.detail || `Server error (${res.status})`);
 
         const fullModelUrl = `${API_BASE}${data.final_asset.obj_url}`;
         const fullTextureUrl = `${API_BASE}${data.final_asset.texture_url}`;
@@ -137,12 +147,16 @@ export default function App() {
         const origFaces = data.pipeline_stages.mesh_processing.processed_faces || data.pipeline_stages['3d_generation'].face_count;
         setTargetPolygons(Math.max(20, Math.round(origFaces * 0.5)));
 
-        const modelEntry = {
+        setCurrentModel({
           model_id: data.model_id,
           prompt: data.prompt,
           style,
+          format: 'OBJ',
           filename: data.final_asset.obj_filename,
           texture_filename: data.final_asset.texture_filename,
+          normal_filename: data.final_asset.normal_filename,
+          roughness_filename: data.final_asset.roughness_filename,
+          metalness_filename: data.final_asset.metalness_filename,
           full_model_url: fullModelUrl,
           full_texture_url: fullTextureUrl,
           full_normal_url: fullNormalUrl,
@@ -160,25 +174,20 @@ export default function App() {
             unwrapping_method: data.pipeline_stages.mesh_processing.unwrapping_method,
             texture_status: data.pipeline_stages.texture_generation.status_message,
           }
-        };
-
-        setCurrentModel(modelEntry);
+        });
+        setStatusNotice({
+          type: 'success',
+          text: `Generated textured 3D asset (${origFaces} polygons, UV unwrapped) in ${data.total_pipeline_time_ms} ms.`,
+        });
       } else {
-        // Week 1: 3D Mesh Only
         const res = await fetch(`${API_BASE}/api/generate`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: cleanPrompt,
-            style,
-            provider
-          }),
+          body: JSON.stringify({ prompt: cleanPrompt, style, provider }),
         });
 
         const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.detail || `Server error (${res.status})`);
-        }
+        if (!res.ok) throw new Error(data.detail || `Server error (${res.status})`);
 
         const fullModelUrl = data.model_url.startsWith('http')
           ? data.model_url
@@ -187,17 +196,20 @@ export default function App() {
         const origFaces = data.metadata?.face_count || 1000;
         setTargetPolygons(Math.max(20, Math.round(origFaces * 0.5)));
 
-        const modelEntry = {
+        setCurrentModel({
           ...data,
+          format: 'OBJ',
           full_model_url: fullModelUrl,
           full_texture_url: null,
           full_normal_url: null,
           full_roughness_url: null,
           full_metalness_url: null,
           download_url: `${API_BASE}${data.download_url}`,
-        };
-
-        setCurrentModel(modelEntry);
+        });
+        setStatusNotice({
+          type: 'success',
+          text: `Generated 3D mesh '${data.filename}' (${origFaces} polygons).`,
+        });
       }
 
       setLiveStats(null);
@@ -219,6 +231,8 @@ export default function App() {
 
     setIsOptimizing(true);
     setError(null);
+    setStatusNotice(null);
+    setPreviewExported(false);
 
     try {
       const payload = {
@@ -239,22 +253,148 @@ export default function App() {
       });
 
       const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || `Optimization error (${res.status})`);
-      }
+      if (!res.ok) throw new Error(data.detail || `Optimization error (${res.status})`);
 
       setOptimizationResult({
         ...data,
         full_optimized_url: `${API_BASE}${data.optimized_model_url}`,
         full_download_url: `${API_BASE}${data.download_url}`,
       });
+      setExportResult(null);
       setComparisonView('optimized');
+      setStatusNotice({
+        type: 'success',
+        text: `QEM Optimization complete: ${data.stats.original_polygons} -> ${data.stats.optimized_polygons} polygons (-${data.stats.reduction_percentage}%).`,
+      });
       fetchHistory();
     } catch (err) {
       console.error('QEM Optimization failed:', err);
       setError(err.message || 'Failed to optimize mesh.');
     } finally {
       setIsOptimizing(false);
+    }
+  };
+
+  const handleExportModel = async (format, triggerDownload = true) => {
+    const activeMeshFilename =
+      optimizationResult && comparisonView !== 'original'
+        ? optimizationResult.optimized_filename
+        : currentModel?.filename;
+
+    if (!activeMeshFilename) {
+      setError('Generate or upload a 3D model first before exporting.');
+      return;
+    }
+
+    setIsExporting(true);
+    setError(null);
+    setStatusNotice(null);
+
+    try {
+      const res = await fetch(`${API_BASE}/api/export`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mesh_filename: activeMeshFilename,
+          format,
+          texture_filename: currentModel.texture_filename || null,
+          normal_filename: currentModel.normal_filename || null,
+          roughness_filename: currentModel.roughness_filename || null,
+          metalness_filename: currentModel.metalness_filename || null,
+          roughness,
+          metalness,
+          base_color: '#e2e8f0',
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `Export failed (${res.status})`);
+
+      const fullExportUrl = `${API_BASE}${data.export_url}`;
+      const fullDownloadUrl = `${API_BASE}${data.download_url}`;
+      const exportObj = {
+        ...data,
+        full_export_url: fullExportUrl,
+        full_download_url: fullDownloadUrl,
+      };
+      setExportResult(exportObj);
+
+      setStatusNotice({
+        type: 'success',
+        text: `Exported '${data.export_filename}' (${data.format}, ${formatFileSize(data.file_size)})${data.embedded_textures.length ? ` with ${data.embedded_textures.join(', ')} maps` : ''}.`,
+      });
+      fetchHistory();
+
+      if (triggerDownload) {
+        const link = document.createElement('a');
+        link.href = fullDownloadUrl;
+        link.download = data.export_filename;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
+    } catch (err) {
+      console.error('Export failed:', err);
+      setError(err.message || `Failed to export ${format.toUpperCase()} model.`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleUploadFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsUploading(true);
+    setError(null);
+    setStatusNotice(null);
+
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+
+      const res = await fetch(`${API_BASE}/api/validate-upload`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Invalid 3D model upload.');
+
+      setOptimizationResult(null);
+      setExportResult(null);
+      setPreviewExported(false);
+      setComparisonView('optimized');
+      setTargetPolygons(Math.max(20, Math.round((data.face_count || 1000) * 0.5)));
+
+      setCurrentModel({
+        model_id: data.filename,
+        prompt: `Uploaded: ${data.original_filename}`,
+        format: data.format,
+        filename: data.filename,
+        full_model_url: `${API_BASE}${data.model_url}`,
+        full_texture_url: null,
+        full_normal_url: null,
+        full_roughness_url: null,
+        full_metalness_url: null,
+        download_url: `${API_BASE}${data.download_url}`,
+        file_size: data.file_size,
+        metadata: {
+          vertex_count: data.vertex_count,
+          face_count: data.face_count,
+          provider: `Uploaded (${data.format})`,
+          generation_time_ms: 0,
+        },
+      });
+      setStatusNotice({
+        type: 'success',
+        text: `Validated & loaded '${data.original_filename}' (${data.face_count} polygons, ${formatFileSize(data.file_size)}).`,
+      });
+    } catch (err) {
+      setError(err.message || 'Failed to upload and validate 3D file.');
+    } finally {
+      setIsUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -277,10 +417,14 @@ export default function App() {
 
       setCurrentModel((prev) => ({
         ...prev,
+        normal_filename: data.normal_filename || prev.normal_filename,
+        roughness_filename: data.roughness_filename || prev.roughness_filename,
+        metalness_filename: data.metalness_filename || prev.metalness_filename,
         full_normal_url: data.normal_url ? `${API_BASE}${data.normal_url}` : prev.full_normal_url,
         full_roughness_url: data.roughness_url ? `${API_BASE}${data.roughness_url}` : prev.full_roughness_url,
         full_metalness_url: data.metalness_url ? `${API_BASE}${data.metalness_url}` : prev.full_metalness_url,
       }));
+      setStatusNotice({ type: 'success', text: 'Derived Normal, Roughness, and Metalness PBR maps.' });
       fetchHistory();
     } catch (err) {
       setError(err.message || 'Failed to derive PBR maps.');
@@ -296,17 +440,28 @@ export default function App() {
     const fullRoughnessUrl = item.roughness_url ? `${API_BASE}${item.roughness_url}` : null;
     const fullMetalnessUrl = item.metalness_url ? `${API_BASE}${item.metalness_url}` : null;
 
+    const extractTexName = (url) => (url ? url.split('/').pop().split('?')[0] : null);
+
     setOptimizationResult(null);
+    setExportResult(null);
+    setPreviewExported(false);
     setComparisonView('optimized');
+    setStatusNotice(null);
+    setError(null);
+
     setCurrentModel({
       model_id: item.model_id,
       prompt: item.filename
         .replace(/^polygen_/, '')
-        .replace(/_(processed|optimized)\.obj$/, '')
-        .replace(/_[a-f0-9]+\.obj$/, '')
+        .replace(/_(processed|optimized)\.(obj|glb|gltf)$/, '')
+        .replace(/_[a-f0-9]+\.(obj|glb|gltf)$/, '')
         .replace(/_/g, ' '),
+      format: item.format || 'OBJ',
       filename: item.filename,
       texture_filename: item.texture_filename || null,
+      normal_filename: extractTexName(item.normal_url),
+      roughness_filename: extractTexName(item.roughness_url),
+      metalness_filename: extractTexName(item.metalness_url),
       full_model_url: fullModelUrl,
       full_texture_url: fullTextureUrl,
       full_normal_url: fullNormalUrl,
@@ -316,11 +471,13 @@ export default function App() {
       texture_download_url: fullTextureUrl ? `${fullTextureUrl}?download=true` : null,
       file_size: item.file_size,
       metadata: {
-        provider: item.is_optimized
-          ? 'Week 3 (QEM Optimized)'
-          : item.is_processed
-            ? 'Week 2 (UV Unwrapped)'
-            : 'Week 1 Mesh',
+        provider: item.is_exported
+          ? `Week 4 Export (${item.format})`
+          : item.is_optimized
+            ? 'Week 3 (QEM Optimized)'
+            : item.is_processed
+              ? 'Week 2 (UV Unwrapped)'
+              : 'Week 1 Mesh',
         generation_time_ms: 0,
       }
     });
@@ -350,15 +507,46 @@ export default function App() {
     setError(errMsg);
   };
 
-  // Determine active URLs for single vs Before/After comparison mode
-  const activeViewerUrl = optimizationResult
+  // Determine active model URL & metadata shown in viewport
+  const baseOrOptimizedUrl = optimizationResult
     ? comparisonView === 'original'
       ? currentModel?.full_model_url
       : optimizationResult.full_optimized_url
     : currentModel?.full_model_url;
 
+  const activeViewerUrl =
+    previewExported && exportResult ? exportResult.full_export_url : baseOrOptimizedUrl;
+
   const comparisonOriginalUrl =
-    optimizationResult && comparisonView === 'split' ? currentModel?.full_model_url : null;
+    !previewExported && optimizationResult && comparisonView === 'split'
+      ? currentModel?.full_model_url
+      : null;
+
+  const activeFilename =
+    previewExported && exportResult
+      ? exportResult.export_filename
+      : optimizationResult && comparisonView !== 'original'
+        ? optimizationResult.optimized_filename
+        : currentModel?.filename;
+
+  const activeDownloadUrl =
+    previewExported && exportResult
+      ? exportResult.full_download_url
+      : optimizationResult && comparisonView !== 'original'
+        ? optimizationResult.full_download_url
+        : currentModel?.download_url;
+
+  const activeFileSize =
+    previewExported && exportResult
+      ? exportResult.file_size
+      : optimizationResult && comparisonView !== 'original'
+        ? optimizationResult.file_size
+        : currentModel?.file_size;
+
+  const activeFormat =
+    previewExported && exportResult
+      ? exportResult.format
+      : liveStats?.format || currentModel?.format || 'OBJ';
 
   return (
     <div className="polygen-app">
@@ -371,28 +559,47 @@ export default function App() {
           <div>
             <div className="brand-title-row">
               <h1 className="brand-title">PolyGen</h1>
-              <span className="brand-badge">Week 3: QEM & PBR</span>
+              <span className="brand-badge">Week 4: GLB/GLTF Export & Studio</span>
             </div>
-            <p className="brand-subtitle">AI-Powered Text-to-3D Asset Generation & Optimization Pipeline</p>
+            <p className="brand-subtitle">AI-Powered Text-to-3D Asset Generation, Optimization & Export Pipeline</p>
           </div>
         </div>
 
         <div className="header-status">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".obj,.glb,.gltf"
+            style={{ display: 'none' }}
+            onChange={handleUploadFile}
+          />
+          <button
+            type="button"
+            className="header-upload-btn"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isUploading}
+            title="Upload and validate an OBJ, GLB, or GLTF 3D model"
+          >
+            <Upload size={15} />
+            <span>{isUploading ? 'Validating...' : 'Upload 3D'}</span>
+          </button>
+
           <button
             type="button"
             className="header-folder-btn"
             onClick={handleOpenOutputFolder}
-            title="Open Desktop outputs folder where 3D models, textures, and optimized meshes are saved"
+            title="Open Desktop outputs folder where 3D models, textures, and exports are saved"
           >
             <FolderOpen size={15} />
-            <span>Open Outputs Folder</span>
+            <span>Outputs Folder</span>
           </button>
+
           <div className={`status-pill ${backendStatus}`}>
             <span className="status-dot"></span>
             <span>
-              {backendStatus === 'online' && 'FastAPI Connected (Port 8000)'}
-              {backendStatus === 'offline' && 'Backend Offline (Run uvicorn)'}
-              {backendStatus === 'checking' && 'Checking Connection...'}
+              {backendStatus === 'online' && 'FastAPI Online (8000)'}
+              {backendStatus === 'offline' && 'Backend Offline'}
+              {backendStatus === 'checking' && 'Checking...'}
             </span>
           </div>
         </div>
@@ -402,11 +609,11 @@ export default function App() {
       <main className="studio-layout">
         {/* Left Control Panel */}
         <aside className="control-sidebar">
-          {/* Prompt Section */}
+          {/* Prompt & Generate Section */}
           <section className="panel-card">
             <div className="card-header">
               <Sparkles size={18} className="text-primary" />
-              <h2>Text Prompt</h2>
+              <h2>1. Generate 3D Asset</h2>
             </div>
 
             <form onSubmit={handleGenerate} className="prompt-form">
@@ -522,7 +729,17 @@ export default function App() {
               </button>
             </form>
 
-            {/* Error Message Display */}
+            {/* Status & Error Notifications */}
+            {statusNotice && !error && (
+              <div className="success-banner">
+                <CheckCircle2 size={18} />
+                <div className="notice-content">
+                  <strong>Status</strong>
+                  <p>{statusNotice.text}</p>
+                </div>
+              </div>
+            )}
+
             {error && (
               <div className="error-banner">
                 <AlertCircle size={18} />
@@ -534,12 +751,95 @@ export default function App() {
             )}
           </section>
 
+          {/* Week 4: 3D Model Export & Download Card */}
+          {currentModel && (
+            <section className="panel-card export-card">
+              <div className="card-header">
+                <Package size={18} className="text-secondary" />
+                <h2>2. Export & Download (GLB / GLTF / OBJ)</h2>
+              </div>
+
+              <div className="export-actions-grid">
+                <button
+                  type="button"
+                  className="export-fmt-btn primary"
+                  onClick={() => handleExportModel('glb', true)}
+                  disabled={isExporting}
+                  title="Export binary GLB with embedded PBR materials & textures"
+                >
+                  <Download size={15} />
+                  <span>{isExporting ? 'Exporting...' : 'Download GLB'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="export-fmt-btn secondary"
+                  onClick={() => handleExportModel('gltf', true)}
+                  disabled={isExporting}
+                  title="Export self-contained GLTF JSON with embedded textures"
+                >
+                  <Download size={15} />
+                  <span>{isExporting ? 'Exporting...' : 'Download GLTF'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="export-fmt-btn neutral"
+                  onClick={() => handleExportModel('obj', true)}
+                  disabled={isExporting}
+                  title="Export Wavefront OBJ with companion MTL & texture links"
+                >
+                  <Download size={15} />
+                  <span>{isExporting ? 'Exporting...' : 'Download OBJ'}</span>
+                </button>
+              </div>
+
+              {exportResult && (
+                <div className="export-result-box">
+                  <div className="export-meta-row">
+                    <span>Exported: <code>{exportResult.export_filename}</code></span>
+                    <span className="export-size-badge">
+                      {exportResult.format} • {formatFileSize(exportResult.file_size)}
+                    </span>
+                  </div>
+
+                  <div className="export-preview-row">
+                    <button
+                      type="button"
+                      className={`preview-toggle-btn ${previewExported ? 'active' : ''}`}
+                      onClick={() => setPreviewExported(!previewExported)}
+                      title="Toggle 3D viewport between working asset and exported GLB/GLTF/OBJ file"
+                    >
+                      <Eye size={14} />
+                      <span>
+                        {previewExported
+                          ? `Previewing Exported ${exportResult.format}`
+                          : `Preview Exported ${exportResult.format} in 3D`}
+                      </span>
+                    </button>
+
+                    <a
+                      href={exportResult.full_download_url}
+                      download={exportResult.export_filename}
+                      className="mini-download-link"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <Download size={13} />
+                      <span>Save</span>
+                    </a>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Week 3: QEM Mesh Decimation & Optimization Card */}
           {currentModel && (
             <section className="panel-card optimization-card">
               <div className="card-header">
                 <Scissors size={18} className="text-primary" />
-                <h2>Mesh Optimization (QEM)</h2>
+                <h2>3. Optimize Mesh (QEM)</h2>
               </div>
 
               <div className="opt-controls">
@@ -623,7 +923,6 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Optimization Metrics & Before/After Controls */}
               {optimizationResult && (
                 <div className="opt-results-box">
                   <div className="opt-stats-grid">
@@ -650,54 +949,43 @@ export default function App() {
                   {/* Before-and-After Comparison Switcher */}
                   <div className="compare-toggle-row">
                     <span className="setting-label">
-                      <SplitSquareHorizontal size={13} /> Before / After View:
+                      <SplitSquareHorizontal size={13} /> Before / After Preview:
                     </span>
                     <div className="compare-btn-group">
                       <button
                         type="button"
-                        className={`compare-btn ${comparisonView === 'original' ? 'active' : ''}`}
-                        onClick={() => setComparisonView('original')}
+                        className={`compare-btn ${!previewExported && comparisonView === 'original' ? 'active' : ''}`}
+                        onClick={() => { setPreviewExported(false); setComparisonView('original'); }}
                       >
                         Original
                       </button>
                       <button
                         type="button"
-                        className={`compare-btn ${comparisonView === 'optimized' ? 'active' : ''}`}
-                        onClick={() => setComparisonView('optimized')}
+                        className={`compare-btn ${!previewExported && comparisonView === 'optimized' ? 'active' : ''}`}
+                        onClick={() => { setPreviewExported(false); setComparisonView('optimized'); }}
                       >
                         Optimized
                       </button>
                       <button
                         type="button"
-                        className={`compare-btn ${comparisonView === 'split' ? 'active' : ''}`}
-                        onClick={() => setComparisonView('split')}
+                        className={`compare-btn ${!previewExported && comparisonView === 'split' ? 'active' : ''}`}
+                        onClick={() => { setPreviewExported(false); setComparisonView('split'); }}
                       >
                         Side-by-Side
                       </button>
                     </div>
                   </div>
-
-                  <a
-                    href={optimizationResult.full_download_url}
-                    download={optimizationResult.optimized_filename}
-                    className="download-btn"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <Download size={15} />
-                    <span>Download Optimized OBJ</span>
-                  </a>
                 </div>
               )}
             </section>
           )}
 
-          {/* Week 3: PBR Material System Controls */}
+          {/* Week 3 & 4: PBR Material System Controls */}
           {currentModel && (
             <section className="panel-card pbr-card">
               <div className="card-header">
                 <Sliders size={18} className="text-secondary" />
-                <h2>PBR Material System</h2>
+                <h2>4. PBR Material Controls</h2>
               </div>
 
               <div className="pbr-sliders">
@@ -750,7 +1038,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Real Texture Map Status Grid */}
               <div className="pbr-maps-status">
                 <div className="pbr-maps-header">
                   <span className="preview-label">Texture Maps Available:</span>
@@ -796,7 +1083,6 @@ export default function App() {
                 <h2>Asset Details & Manifest</h2>
               </div>
 
-              {/* Texture Map Preview if available */}
               {currentModel.full_texture_url && (
                 <div className="texture-preview-box">
                   <div className="texture-preview-header">
@@ -839,14 +1125,12 @@ export default function App() {
                   </span>
                 </div>
                 <div className="info-stat">
-                  <span className="stat-label">UV Coordinates</span>
-                  <span className="stat-val">
-                    {currentModel.metadata?.uv_count ?? (currentModel.full_texture_url ? 'Atlas Unwrapped' : '—')}
-                  </span>
+                  <span className="stat-label">File Format</span>
+                  <span className="stat-val">{activeFormat}</span>
                 </div>
                 <div className="info-stat">
-                  <span className="stat-label">Format</span>
-                  <span className="stat-val">Wavefront OBJ + MTL</span>
+                  <span className="stat-label">File Size</span>
+                  <span className="stat-val">{formatFileSize(activeFileSize)}</span>
                 </div>
               </div>
 
@@ -863,7 +1147,6 @@ export default function App() {
                 ) : null}
               </div>
 
-              {/* Output File Location & Folder Button */}
               <div className="output-folder-box">
                 <div className="output-location-text">
                   <HardDrive size={14} className="text-primary" />
@@ -873,25 +1156,14 @@ export default function App() {
                   type="button"
                   className="folder-action-btn"
                   onClick={handleOpenOutputFolder}
-                  title="Open the folder containing this 3D model in File Explorer"
+                  title="Open the folder containing generated models and exports in File Explorer"
                 >
                   <FolderOpen size={14} />
                   <span>Open Outputs Folder</span>
                 </button>
               </div>
 
-              {/* Direct OBJ Download Button */}
               <div className="download-buttons-group">
-                <a
-                  href={currentModel.download_url}
-                  download={currentModel.filename}
-                  className="download-btn"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <Download size={16} />
-                  <span>Download OBJ Mesh</span>
-                </a>
                 {currentModel.full_texture_url && (
                   <a
                     href={currentModel.texture_download_url}
@@ -924,7 +1196,10 @@ export default function App() {
                     onClick={() => handleSelectHistoryItem(item)}
                   >
                     <span className="history-name">{item.filename}</span>
-                    <ChevronRight size={14} className="history-arrow" />
+                    <span className="history-right">
+                      <span className="history-fmt-tag">{item.format || 'OBJ'}</span>
+                      <ChevronRight size={14} className="history-arrow" />
+                    </span>
                   </button>
                 ))}
               </div>
@@ -939,33 +1214,33 @@ export default function App() {
               <h2 className="viewport-title">
                 {currentModel ? currentModel.prompt : 'Interactive 3D Viewport'}
               </h2>
-              {currentModel && (
+              {activeFilename && (
                 <span className="viewport-filename">
-                  {optimizationResult && comparisonView !== 'original'
-                    ? optimizationResult.optimized_filename
-                    : currentModel.filename}
+                  {activeFilename} ({activeFormat} • {formatFileSize(activeFileSize)})
                 </span>
               )}
             </div>
 
             {currentModel && (
               <div className="header-actions-row">
-                <a
-                  href={
-                    optimizationResult && comparisonView !== 'original'
-                      ? optimizationResult.full_download_url
-                      : currentModel.download_url
-                  }
-                  download={
-                    optimizationResult && comparisonView !== 'original'
-                      ? optimizationResult.optimized_filename
-                      : currentModel.filename
-                  }
+                <button
+                  type="button"
                   className="header-download-btn"
-                  title="Download Wavefront OBJ"
+                  onClick={() => handleExportModel('glb', true)}
+                  disabled={isExporting}
+                  title="Export & Download GLB"
                 >
                   <Download size={14} />
-                  <span>Export OBJ</span>
+                  <span>GLB</span>
+                </button>
+                <a
+                  href={activeDownloadUrl}
+                  download={activeFilename}
+                  className="header-download-btn"
+                  title="Download Current Active File"
+                >
+                  <Download size={14} />
+                  <span>Download {activeFormat}</span>
                 </a>
               </div>
             )}
@@ -975,7 +1250,7 @@ export default function App() {
             <ModelViewer
               modelUrl={activeViewerUrl}
               comparisonModelUrl={comparisonOriginalUrl}
-              compareSplitView={comparisonView === 'split'}
+              compareSplitView={!previewExported && comparisonView === 'split'}
               textureUrl={currentModel?.full_texture_url}
               normalMapUrl={currentModel?.full_normal_url}
               roughnessMapUrl={currentModel?.full_roughness_url}
@@ -983,7 +1258,7 @@ export default function App() {
               roughness={roughness}
               metalness={metalness}
               normalScale={normalScale}
-              isLoading={isGenerating || isOptimizing}
+              isLoading={isGenerating || isOptimizing || isExporting || isUploading}
               onLoaded={handleModelLoaded}
               onError={handleModelError}
             />
@@ -993,42 +1268,3 @@ export default function App() {
     </div>
   );
 }
-
-
-
-
-
-
-
-
-
-function OptimizationSummary({ result }) {
-  if (!result) return null;
-
-  const original = Number(result.original_faces || 0);
-  const optimized = Number(result.optimized_faces || 0);
-
-  const reduction = original > 0
-    ? ((original - optimized) / original) * 100
-    : 0;
-
-  return (
-    <div className="optimization-summary">
-      <h3>Week 3 - Optimization Results</h3>
-
-      <p>Original Faces: {original}</p>
-      <p>Optimized Faces: {optimized}</p>
-
-      <p>
-        Polygon Reduction: {reduction.toFixed(2)}%
-      </p>
-
-      <p>
-        Status: {optimized < original
-          ? "Optimization Successful"
-          : "No Polygon Reduction"}
-      </p>
-    </div>
-  );
-}
-

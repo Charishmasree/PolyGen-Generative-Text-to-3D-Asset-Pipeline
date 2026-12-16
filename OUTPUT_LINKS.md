@@ -81,6 +81,17 @@ All generated files are automatically written to the **[`outputs/`](./outputs/)*
   `GET http://localhost:8000/api/processed/{filename.obj}`  
   *(Add `?download=true` for direct browser file download).*
 
+- **Optimize Mesh (Week 3 QEM Decimation)**:  
+  `POST http://localhost:8000/api/optimize-mesh`  
+  `GET http://localhost:8000/api/optimized/{filename.obj}`
+
+- **Export Model in GLB / GLTF / OBJ (Week 4)**:  
+  `POST http://localhost:8000/api/export`  
+  `GET http://localhost:8000/api/exports/{filename.glb}` *(or `.gltf` / `.obj`)*
+
+- **Validate & Preview Uploaded 3D Model (Week 4)**:  
+  `POST http://localhost:8000/api/validate-upload`
+
 - **Week 1 Mesh Only (Preserved)**:  
   `POST http://localhost:8000/api/generate`  
   `GET http://localhost:8000/api/models/{filename.obj}`

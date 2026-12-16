@@ -5,11 +5,11 @@
 [![Three.js](https://img.shields.io/badge/3D_Engine-Three.js_/_R3F-black.svg?style=flat&logo=three.js)](https://threejs.org/)
 [![UV Unwrapping](https://img.shields.io/badge/UV_Engine-xatlas_&_Trimesh-blueviolet.svg?style=flat)]()
 [![Texture Generation](https://img.shields.io/badge/Texture_AI-Stable_Diffusion_/_ControlNet-magenta.svg?style=flat)]()
-[![Status](https://img.shields.io/badge/Milestones-Week_1_&_Week_2_Complete-success.svg?style=flat)]()
+[![Status](https://img.shields.io/badge/Milestones-Week_1_to_Week_4_Complete-success.svg?style=flat)]()
 
-**PolyGen** is an end-to-end generative AI pipeline designed to convert natural language text prompts into textured, UV-unwrapped 3D mesh assets exported in industry-standard Wavefront OBJ format and rendered in a real-time web-based 3D viewport.
+**PolyGen** is an end-to-end generative AI pipeline designed to convert natural language text prompts into decimated, UV-unwrapped, PBR-textured 3D mesh assets exported in **GLB**, **GLTF**, and **Wavefront OBJ** formats and rendered in a real-time web-based 3D studio.
 
-This repository contains the complete implementation for **Week 1 (Environment Setup & Text-to-3D Generation)** and **Week 2 (Texture Generation and Automatic UV Mesh Processing)**.
+This repository contains the complete implementation across **Week 1** (Text-to-3D Generation), **Week 2** (Texture Generation & Automatic UV Unwrapping), **Week 3** (QEM Mesh Optimization & PBR Material System), and **Week 4** (GLB/GLTF Export, Viewer & Studio Integration).
 
 ---
 
@@ -38,6 +38,28 @@ This repository contains the complete implementation for **Week 1 (Environment S
 - [x] **Integrated End-to-End Pipeline**:
   - `POST /api/generate-full-asset`: Orchestrates 3D mesh generation -> depth-map rendering -> texture synthesis -> UV unwrapping -> textured asset assembly in one seamless call.
   - Interactive Web Studio displays the live textured mesh in the 3D viewport with texture map preview and one-click download buttons.
+
+### Week 3: Decimation, Mesh Optimization & PBR Material System
+- [x] **Garland & Heckbert QEM Mesh Decimation (`backend/mesh_optimizer.py`)**:
+  - Implements Quadratic Error Metrics (QEM) simplification (vectorized batch + priority-queue refinement) reducing dense meshes (e.g., ~500,000 polygons -> ~10,000 polygons) while preserving silhouette and volume.
+  - Configurable target polygon count or reduction percentage with optional `xatlas` UV re-unwrapping.
+  - Preserves original models untouched and writes optimized assets to `outputs/optimized/`.
+- [x] **Physically Based Rendering (PBR) Material System**:
+  - Derives real **Normal**, **Roughness**, and **Metalness** PNG maps in `outputs/textures/` via `generate_pbr_maps()`.
+  - Interactive Three.js `MeshStandardMaterial` sliders for Roughness, Metalness, and Normal Bump Strength with procedural offline studio `<Environment>` reflections.
+  - Before-and-After comparison views (`Original`, `Optimized`, and `Side-by-Side`).
+
+### Week 4: GLB / GLTF Export, Multi-Format Viewer & Studio Polish
+- [x] **Multi-Format 3D Model Export (`backend/model_exporter.py`)**:
+  - Exports generated, processed, or optimized meshes to **GLB** (binary glTF 2.0), self-contained **GLTF** (embedded base64 JSON), and **OBJ + MTL**.
+  - Embeds geometry, normals, UVs, `baseColorTexture`, `normalTexture`, packed `metallicRoughnessTexture` (Green = Roughness, Blue = Metalness), `roughnessFactor`, `metallicFactor`, and `baseColorFactor`.
+  - Saves exported assets to `outputs/exports/`.
+- [x] **Multi-Format 3D Viewer (`frontend/src/components/ModelViewer.jsx`)**:
+  - Supports loading and inspecting **OBJ**, **GLB**, and **GLTF** models via `OBJLoader` and `GLTFLoader`.
+  - Smooth damped rotation, zoom, pan, studio lighting rig, and 100% offline procedural reflections.
+- [x] **Upload Validation & Studio UI (`backend/main.py` & `frontend/src/App.jsx`)**:
+  - `POST /api/export`, `GET /api/exports/{filename}`, and `POST /api/validate-upload` (validates uploaded `.obj`, `.glb`, `.gltf` files).
+  - Clear controls for **Generate**, **Optimize**, **Preview Exported GLB/GLTF in 3D**, and **Download** with file format, polygon count, and file size readouts.
 
 ---
 
@@ -108,12 +130,16 @@ This repository contains the complete implementation for **Week 1 (Environment S
 PolyGen/
 ├── backend/
 │   ├── generate_3d.py         # Week 1: 3D Mesh procedural & cloud generation
-│   ├── texture_generator.py   # Week 2: Stable Diffusion & texture generation
+│   ├── texture_generator.py   # Week 2 & 3: Stable Diffusion, depth & PBR maps
 │   ├── mesh_processor.py      # Week 2: Trimesh validation & xatlas UV unwrapping
+│   ├── mesh_optimizer.py      # Week 3: Garland & Heckbert QEM mesh decimation
+│   ├── model_exporter.py      # Week 4: GLB, GLTF & OBJ PBR model exporter
 │   ├── main.py                # FastAPI REST API endpoints & static server
-│   ├── requirements.txt       # Python dependencies (trimesh, xatlas, pillow, etc.)
+│   ├── requirements.txt       # Python dependencies (trimesh, xatlas, pillow, scipy)
 │   ├── test_api.py            # Week 1 automated regression test suite
 │   ├── test_week2.py          # Week 2 automated test suite (6 test cases)
+│   ├── test_week3.py          # Week 3 automated test suite (6 test cases)
+│   ├── test_week4.py          # Week 4 automated test suite (6 test cases)
 │   └── .env.example           # Environment template for cloud API keys
 ├── frontend/
 │   ├── index.html             # HTML5 entrypoint
@@ -121,14 +147,17 @@ PolyGen/
 │   ├── vite.config.js         # Vite configuration with API reverse proxy
 │   └── src/
 │       ├── main.jsx           # React mounting root
-│       ├── App.jsx            # Studio UI, pipeline mode toggle & texture preview
-│       ├── index.css          # Design system & dark cyberpunk theme
+│       ├── App.jsx            # Studio UI: Generate, Optimize, Preview & Export
+│       ├── index.css          # Design system & dark studio theme
 │       └── components/
-│           └── ModelViewer.jsx # Three.js Canvas, OrbitControls & TextureLoader
+│           └── ModelViewer.jsx # Three.js Canvas supporting OBJ, GLB, GLTF & PBR
 ├── outputs/                   # Desktop Output Storage
 │   ├── models/                # Week 1 raw generated .obj models
-│   ├── textures/              # Week 2 generated 1024x1024 PNG texture maps & depth maps
-│   └── processed/             # Week 2 UV-unwrapped textured .obj and .mtl assets
+│   ├── textures/              # Week 2 & 3 generated PNG albedo, normal, roughness & metalness maps
+│   ├── processed/             # Week 2 UV-unwrapped textured .obj and .mtl assets
+│   ├── optimized/             # Week 3 QEM-decimated .obj and .mtl assets
+│   ├── exports/               # Week 4 exported .glb, .gltf, and .obj files
+│   └── uploads/               # Week 4 validated user-uploaded 3D files
 ├── start_polygen.bat          # 1-Click launcher for both backend & frontend
 ├── start_offline.bat          # 1-Click launcher for 100% offline mode
 ├── open_outputs_folder.bat    # 1-Click Windows Explorer shortcut to outputs/
@@ -279,61 +308,35 @@ Streams UV-unwrapped OBJ and MTL files for direct 3D WebGL viewing or Blender/Un
 
 ---
 
+## 🔌 Week 3 & Week 4 API Documentation
+
+### Week 3 Endpoints
+- `POST /api/optimize-mesh`: Runs Garland & Heckbert QEM decimation toward configurable `target_faces` or `target_reduction` and saves optimized meshes to `outputs/optimized/`.
+- `POST /api/generate-pbr-maps`: Derives Normal, Roughness, and Metalness PNG maps from an albedo texture.
+- `GET /api/optimized/{filename}`: Streams QEM-optimized `.obj` and `.mtl` files.
+
+### Week 4 Endpoints
+- `POST /api/export`: Exports any generated, processed, or optimized mesh to **`glb`**, **`gltf`**, or **`obj`** with embedded PBR textures (`baseColorTexture`, `normalTexture`, packed `metallicRoughnessTexture`) and material factors (`roughness`, `metalness`, `base_color`).
+- `GET /api/exports/{filename}`: Streams or downloads exported `.glb`, `.gltf`, `.obj`, and `.mtl` files from `outputs/exports/`.
+- `POST /api/validate-upload`: Accepts `.obj`, `.glb`, or `.gltf` uploads, validates geometry via Trimesh, saves safely to `outputs/uploads/`, and returns preview URL + polygon metrics.
+- `GET /api/uploads/{filename}`: Serves validated uploaded 3D files.
+
+---
+
 ## 🧪 Automated Test Suite
 
-Run both test suites to verify full functionality:
+Run all test suites across Weeks 1–4:
 
 ```bash
 cd backend
+python test_api.py
 python test_week2.py
-```
-
-**Week 2 Test Output:**
-```text
-===================================================================
-      PolyGen Week 2 Test Suite: Textures & UV Processing
-===================================================================
-
-[TEST 1/6] Generating Base 3D Mesh...
- -> Generated: polygen_a_rusty_medieval_broadsw_eb67917b.obj (129 verts, 204 faces)
- [PASS] Base 3D mesh generation verified.
-
-[TEST 2/6] Rendering ControlNet Depth Map Guidance from Mesh...
- -> Depth map generated: polygen_a_rusty_medieval_broadsw_eb67917b_depth_test.png (512x512 grayscale)
- [PASS] ControlNet depth-map guidance verified.
-
-[TEST 3/6] Generating Texture from Prompt...
- -> Texture created: test_polygen_a_rusty_medieval_broadsw_eb67917b_texture.png (1024x1024 PNG)
- -> Provider: semantic_procedural_synthesizer
- -> Depth Guidance Used: True
- -> Status Message: Stable Diffusion API key / CUDA GPU not detected. Synthesized high-resolution semantic procedural PBR texture from prompt keywords.
- [PASS] Texture generation verified.
-
-[TEST 4/6] Processing Mesh & Automatic UV Unwrapping...
- -> Unwrapped Mesh: polygen_a_rusty_medieval_broadsw_eb67917b_processed.obj
- -> Method: xatlas_parameterization
- -> UV Count: 226
- -> Watertight: False
- -> Linked Texture: True
- [PASS] UV unwrapping and mesh processing verified.
-
-[TEST 5/6] Testing Error Handling for Missing / Invalid Inputs...
- -> Correctly raised FileNotFoundError for missing input mesh.
- -> Correctly raised ValueError for non-OBJ input.
- -> Correctly raised ValueError for whitespace texture prompt.
- [PASS] All error handling checks passed.
-
-[TEST 6/6] Validating Processed Textured Asset Compatibility...
- -> Reloaded mesh verified: 226 vertices, 204 faces, 226 UVs
- [PASS] Asset compatibility verified.
-
-===================================================================
-  >>> ALL WEEK 2 TESTS PASSED SUCCESSFULLY (6/6)! <<<
-===================================================================
+python test_week3.py
+python test_week4.py
 ```
 
 ---
 
 ## 👥 Contributors
 
-- **PolyGen Team** – Week 2: Texture Generation & Mesh Processing Pipeline
+- **PolyGen Team** – Weeks 1–4: Generation, Texture & UV Processing, QEM Optimization, PBR & GLB/GLTF Export

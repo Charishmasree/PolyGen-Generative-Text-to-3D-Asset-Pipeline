@@ -6,12 +6,10 @@ and a semantic procedural PBR texture synthesizer for offline/local environments
 """
 
 import os
-import math
-import time
 import uuid
 import logging
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, Optional
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -404,6 +402,132 @@ def synthesize_semantic_pbr_texture(
 
 
 # =====================================================================
+# Week 3: PBR Map Derivation (Normal, Roughness, Metalness)
+# =====================================================================
+
+def generate_pbr_maps(
+    albedo_path: str,
+    prompt: str = "",
+    model_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Generates physically-grounded Normal, Roughness, and Metalness PNG texture maps
+    from an existing generated Albedo/Diffuse texture map and prompt material hints.
+
+    Args:
+        albedo_path: Path to existing generated albedo PNG texture.
+        prompt: Optional text prompt for material calibration (rust, steel, wood, gem).
+        model_id: Optional model identifier prefix for output filenames.
+
+    Returns:
+        Dict with paths, URLs, and availability flags for each generated PBR map.
+    """
+    src_path = Path(albedo_path)
+    if not src_path.exists() or not src_path.is_file():
+        raise FileNotFoundError(f"Source albedo texture not found: {albedo_path}")
+
+    if not model_id:
+        stem = src_path.stem
+        model_id = stem[:-8] if stem.endswith("_texture") else stem
+
+    img = Image.open(src_path).convert("RGB")
+    arr = np.asarray(img, dtype=np.float32) / 255.0
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+
+    # Luminance heightfield
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    text = prompt.lower()
+
+    # 1. Tangent-Space Normal Map using Sobel gradients
+    # Detect bump strength from material type
+    bump_strength = 3.2 if any(k in text for k in ["rust", "stone", "bark", "wood", "rock", "brick"]) else 2.0
+    padded = np.pad(lum, 1, mode="edge")
+    dx = (
+        (padded[:-2, 2:] + 2.0 * padded[1:-1, 2:] + padded[2:, 2:])
+        - (padded[:-2, :-2] + 2.0 * padded[1:-1, :-2] + padded[2:, :-2])
+    ) * 0.25
+    dy = (
+        (padded[2:, :-2] + 2.0 * padded[2:, 1:-1] + padded[2:, 2:])
+        - (padded[:-2, :-2] + 2.0 * padded[:-2, 1:-1] + padded[:-2, 2:])
+    ) * 0.25
+
+    nx = -dx * bump_strength
+    ny = -dy * bump_strength
+    nz = np.ones_like(lum, dtype=np.float32)
+    norm_len = np.sqrt(nx * nx + ny * ny + nz * nz) + 1e-8
+    normal_rgb = np.stack([
+        (nx / norm_len) * 0.5 + 0.5,
+        (ny / norm_len) * 0.5 + 0.5,
+        (nz / norm_len) * 0.5 + 0.5,
+    ], axis=-1)
+    normal_img = Image.fromarray(np.clip(normal_rgb * 255.0, 0, 255).astype(np.uint8), mode="RGB")
+
+    normal_filename = f"{model_id}_normal.png"
+    normal_path = TEXTURES_DIR / normal_filename
+    normal_img.save(normal_path, format="PNG", optimize=True)
+
+    # 2. Roughness Map (0 = mirror smooth, 255 = matte rough)
+    # Base roughness by prompt semantics + local pixel variation (rust/warm matte vs bright metallic/gem)
+    is_wood_or_matte = any(k in text for k in ["wood", "chair", "table", "tree", "bark", "stone", "cloth"])
+    is_metallic_base = any(k in text for k in ["sword", "blade", "metal", "steel", "iron", "car", "spaceship", "chrome", "shield", "armor"])
+
+    if is_metallic_base:
+        base_rough = 0.28
+    elif is_wood_or_matte:
+        base_rough = 0.78
+    else:
+        base_rough = 0.55
+
+    # Rust / oxidation pixels (high R relative to B) are rougher; bright specular/blue-gem pixels are smoother
+    rust_score = np.clip((r - b) * 1.8, 0.0, 1.0)
+    gem_smooth = np.clip((b - r) * 1.5, 0.0, 1.0)
+    roughness_field = base_rough + 0.52 * rust_score - 0.22 * gem_smooth + (0.5 - lum) * 0.14
+    roughness_field = np.clip(roughness_field, 0.08, 0.96)
+    roughness_img = Image.fromarray((roughness_field * 255.0).astype(np.uint8), mode="L")
+
+    roughness_filename = f"{model_id}_roughness.png"
+    roughness_path = TEXTURES_DIR / roughness_filename
+    roughness_img.save(roughness_path, format="PNG", optimize=True)
+
+    # 3. Metalness Map (0 = dielectric/non-metal, 255 = pure conductor/metal)
+    if is_metallic_base:
+        base_metal = 0.85
+    elif any(k in text for k in ["gold", "brass", "bronze", "copper", "silver"]):
+        base_metal = 0.90
+    else:
+        base_metal = 0.12
+
+    # Oxidized rust and gemstones are dielectric (non-metallic)
+    metalness_field = base_metal * (1.0 - 0.85 * rust_score) * (1.0 - 0.90 * gem_smooth)
+    # Gold/yellow bands remain metallic
+    gold_band = np.clip(((r + g) * 0.5 - b) * 1.4, 0.0, 1.0) * (1.0 - rust_score * 0.5)
+    metalness_field = np.maximum(metalness_field, gold_band * 0.88 if is_metallic_base else metalness_field)
+    metalness_field = np.clip(metalness_field, 0.0, 1.0)
+    metalness_img = Image.fromarray((metalness_field * 255.0).astype(np.uint8), mode="L")
+
+    metalness_filename = f"{model_id}_metalness.png"
+    metalness_path = TEXTURES_DIR / metalness_filename
+    metalness_img.save(metalness_path, format="PNG", optimize=True)
+
+    logger.info(f"Generated PBR maps for {model_id}: {normal_filename}, {roughness_filename}, {metalness_filename}")
+
+    return {
+        "success": True,
+        "albedo_path": str(src_path),
+        "normal_filename": normal_filename if normal_path.exists() else None,
+        "normal_path": str(normal_path) if normal_path.exists() else None,
+        "normal_url": f"/api/textures/{normal_filename}" if normal_path.exists() else None,
+        "roughness_filename": roughness_filename if roughness_path.exists() else None,
+        "roughness_path": str(roughness_path) if roughness_path.exists() else None,
+        "roughness_url": f"/api/textures/{roughness_filename}" if roughness_path.exists() else None,
+        "metalness_filename": metalness_filename if metalness_path.exists() else None,
+        "metalness_path": str(metalness_path) if metalness_path.exists() else None,
+        "metalness_url": f"/api/textures/{metalness_filename}" if metalness_path.exists() else None,
+        "resolution": [img.width, img.height],
+    }
+
+
+# =====================================================================
 # Main Texture Generation Entrypoint
 # =====================================================================
 
@@ -412,7 +536,8 @@ def generate_texture(
     model_id: Optional[str] = None,
     mesh_path: Optional[str] = None,
     resolution: int = 1024,
-    style: str = "realistic"
+    style: str = "realistic",
+    include_pbr: bool = True
 ) -> Dict[str, Any]:
     """
     Main entrypoint for Week 2 Texture Generation.
@@ -476,11 +601,24 @@ def generate_texture(
 
     file_size = os.path.getsize(texture_filepath) if texture_filepath.exists() else 0
 
+    pbr_maps: Dict[str, Any] = {}
+    if include_pbr and texture_filepath.exists():
+        try:
+            pbr_maps = generate_pbr_maps(str(texture_filepath), prompt=clean_prompt, model_id=model_id)
+        except Exception as e:
+            logger.warning(f"PBR map derivation failed: {e}")
+
     return {
         "success": True,
         "texture_filename": texture_filename,
         "texture_path": str(texture_filepath),
         "texture_url": f"/api/textures/{texture_filename}",
+        "normal_filename": pbr_maps.get("normal_filename"),
+        "normal_url": pbr_maps.get("normal_url"),
+        "roughness_filename": pbr_maps.get("roughness_filename"),
+        "roughness_url": pbr_maps.get("roughness_url"),
+        "metalness_filename": pbr_maps.get("metalness_filename"),
+        "metalness_url": pbr_maps.get("metalness_url"),
         "depth_map_path": depth_map_path,
         "depth_map_url": f"/api/textures/{Path(depth_map_path).name}" if depth_map_path else None,
         "width": resolution,
@@ -489,6 +627,7 @@ def generate_texture(
         "format": "PNG",
         "prompt": clean_prompt,
         "depth_guidance_used": bool(depth_map_path),
+        "pbr_maps_generated": bool(pbr_maps.get("normal_url") and pbr_maps.get("roughness_url") and pbr_maps.get("metalness_url")),
         "provider": gen_result.get("provider", "procedural"),
         "model_used": gen_result.get("model", "n/a"),
         "is_ai_fallback": gen_result.get("is_ai_fallback", False),
@@ -506,110 +645,4 @@ if __name__ == "__main__":
     print("Provider:", res["provider"])
     print("Saved Texture:", res["texture_path"])
     print("Status Message:", res["status_message"])
-
-
-
-
-
-
-import os
-import uuid
-import logging
-from pathlib import Path
-
-import numpy as np
-import requests
-from PIL import Image, ImageFilter
-from dotenv import load_dotenv
-load_dotenv()
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("polygen.texture")
-ROOT = Path(__file__).resolve().parent.parent
-TEXTURES_DIR = ROOT / "outputs" / "textures"
-TEXTURES_DIR.mkdir(parents=True, exist_ok=True)
-
-def create_procedural_texture(prompt, output_path, resolution=1024):
-    """Create a simple PBR-style texture from prompt keywords."""
-    text = prompt.lower()
-    rng = np.random.default_rng()
-    materials = {
-        "wood": (145, 90, 42), "metal": (165, 170, 180),
-        "stone": (135, 135, 140), "gold": (205, 160, 45),
-        "grass": (65, 125, 55), "leather": (100, 55, 30),
-    }
-    material = next((key for key in materials if key in text), "stone")
-    base = np.array(materials[material], dtype=np.float32)
-    image = np.empty((resolution, resolution, 3), dtype=np.float32)
-    image[:] = base + rng.normal(0, 10, (resolution, resolution, 1))
-    if material == "wood":
-        grain = np.sin(np.linspace(0, 70, resolution))[None, :, None]
-        image += grain * 18
-    elif material == "metal":
-        lines = np.sin(np.linspace(0, 150, resolution))[:, None, None]
-        image += lines * 8
-    if any(word in text for word in ("rust", "rusty", "weathered")):
-        mask = rng.random((resolution, resolution, 1)) > 0.72
-        rust = np.array([165, 70, 25], dtype=np.float32)
-        image = np.where(mask, rust, image)
-
-    image = np.clip(image, 0, 255).astype(np.uint8)
-    result = Image.fromarray(image, "RGB")
-    result = result.filter(ImageFilter.GaussianBlur(0.4))
-    result.save(output_path, format="PNG")
-    return str(output_path)
-
-def generate_with_stability(prompt, output_path, api_key):
-    """Generate a texture using the Stability AI image API."""
-    import base64
-    url = ("https://api.stability.ai/v1/generation/"
-           "stable-diffusion-xl-1024-v1-0/text-to-image")
-    headers = {"Authorization": f"Bearer {api_key}",
-               "Accept": "application/json"}
-    payload = {
-        "text_prompts": [{"text": f"seamless PBR texture, {prompt}"}],
-        "width": 1024, "height": 1024, "steps": 30, "samples": 1,
-    }
-    try:
-        response = requests.post(url, headers=headers, json=payload, timeout=60)
-        response.raise_for_status()
-        encoded = response.json()["artifacts"][0]["base64"]
-        output_path.write_bytes(base64.b64decode(encoded))
-        return True
-    except (requests.RequestException, KeyError, ValueError) as error:
-        logger.warning("Stability API failed: %s", error)
-        return False
-
-def generate_texture(prompt, model_id=None, resolution=1024):
-    """Generate a texture and return metadata for the backend."""
-    prompt = prompt.strip()
-    if not prompt:
-        raise ValueError("Texture prompt cannot be empty.")
-    model_id = model_id or f"texture_{uuid.uuid4().hex[:8]}"
-    filename = f"{model_id}_texture.png"
-    output_path = TEXTURES_DIR / filename
-    api_key = os.getenv("STABILITY_API_KEY")
-
-    if api_key and generate_with_stability(prompt, output_path, api_key):
-        provider, fallback = "stability_ai", False
-    else:
-        create_procedural_texture(prompt, output_path, resolution)
-        provider, fallback = "procedural_fallback", True
-    return {
-        "success": output_path.exists(),
-        "texture_filename": filename,
-        "texture_path": str(output_path),
-        "texture_url": f"/api/textures/{filename}",
-        "width": resolution, "height": resolution,
-        "format": "PNG", "prompt": prompt,
-        "provider": provider, "is_ai_fallback": fallback,
-        "status_message": "Texture generation completed.",
-    }
-
-
-if __name__ == "__main__":
-    result = generate_texture("rusty medieval sword with gold details",
-                              model_id="week2_test")
-    print("Success:", result["success"])
-    print("Texture:", result["texture_path"])
-    print("Provider:", result["provider"])
 

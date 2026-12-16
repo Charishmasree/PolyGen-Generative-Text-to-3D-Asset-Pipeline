@@ -1,0 +1,106 @@
+{
+  "hash": "433d0b53",
+  "configHash": "fedc18f2",
+  "lockfileHash": "305262ee",
+  "browserHash": "9f1e4dc7",
+  "optimized": {
+    "react": {
+      "src": "../../react/index.js",
+      "file": "react.js",
+      "fileHash": "2e56661b",
+      "needsInterop": true
+    },
+    "react-dom": {
+      "src": "../../react-dom/index.js",
+      "file": "react-dom.js",
+      "fileHash": "439af5a0",
+      "needsInterop": true
+    },
+    "react/jsx-dev-runtime": {
+      "src": "../../react/jsx-dev-runtime.js",
+      "file": "react_jsx-dev-runtime.js",
+      "fileHash": "fc1f8355",
+      "needsInterop": true
+    },
+    "react/jsx-runtime": {
+      "src": "../../react/jsx-runtime.js",
+      "file": "react_jsx-runtime.js",
+      "fileHash": "171a0a40",
+      "needsInterop": true
+    },
+    "@react-three/drei": {
+      "src": "../../@react-three/drei/index.js",
+      "file": "@react-three_drei.js",
+      "fileHash": "c9345cd5",
+      "needsInterop": false
+    },
+    "@react-three/fiber": {
+      "src": "../../@react-three/fiber/dist/react-three-fiber.esm.js",
+      "file": "@react-three_fiber.js",
+      "fileHash": "b85d77ad",
+      "needsInterop": false
+    },
+    "lucide-react": {
+      "src": "../../lucide-react/dist/esm/lucide-react.js",
+      "file": "lucide-react.js",
+      "fileHash": "d264a455",
+      "needsInterop": false
+    },
+    "react-dom/client": {
+      "src": "../../react-dom/client.js",
+      "file": "react-dom_client.js",
+      "fileHash": "4dd2ecba",
+      "needsInterop": true
+    },
+    "three": {
+      "src": "../../three/build/three.module.js",
+      "file": "three.js",
+      "fileHash": "2f939b81",
+      "needsInterop": false
+    },
+    "three/examples/jsm/loaders/OBJLoader.js": {
+      "src": "../../three/examples/jsm/loaders/OBJLoader.js",
+      "file": "three_examples_jsm_loaders_OBJLoader__js.js",
+      "fileHash": "d78d9ab0",
+      "needsInterop": false
+    },
+    "three/examples/jsm/loaders/GLTFLoader.js": {
+      "src": "../../three/examples/jsm/loaders/GLTFLoader.js",
+      "file": "three_examples_jsm_loaders_GLTFLoader__js.js",
+      "fileHash": "17268f4f",
+      "needsInterop": false
+    }
+  },
+  "chunks": {
+    "hls-7GYJGARA": {
+      "file": "hls-7GYJGARA.js"
+    },
+    "vision_bundle-PHHYOWNU": {
+      "file": "vision_bundle-PHHYOWNU.js"
+    },
+    "chunk-G3SGSJLM": {
+      "file": "chunk-G3SGSJLM.js"
+    },
+    "chunk-6WZ5BWFW": {
+      "file": "chunk-6WZ5BWFW.js"
+    },
+    "chunk-567F6HUI": {
+      "file": "chunk-567F6HUI.js"
+    },
+    "chunk-4TPLFE2C": {
+      "file": "chunk-4TPLFE2C.js"
+    },
+    "chunk-YCOEJRGR": {
+      "file": "chunk-YCOEJRGR.js"
+    },
+    "chunk-S725DACQ": {
+      "file": "chunk-S725DACQ.js"
+    },
+    "chunk-RLJ2RCJQ": {
+      "file": "chunk-RLJ2RCJQ.js"
+    },
+    "chunk-DC5AMYBS": {
+      "file": "chunk-DC5AMYBS.js"
+    }
+  }
+}

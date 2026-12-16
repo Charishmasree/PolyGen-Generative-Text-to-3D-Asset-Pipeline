@@ -5,12 +5,14 @@ automatic UV unwrapping, model file serving, history listing, and health checks.
 """
 
 import os
+import re
 import time
+import uuid
 import logging
 from pathlib import Path
 from typing import Optional, Dict, Any
 
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import FastAPI, HTTPException, Query, UploadFile, File, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -18,8 +20,15 @@ from pydantic import BaseModel, Field
 
 from generate_3d import generate_3d_model, MODELS_DIR, OUTPUTS_DIR, BACKEND_MODELS_DIR
 from texture_generator import generate_texture, generate_pbr_maps, TEXTURES_DIR
-from mesh_processor import process_and_unwrap_mesh, PROCESSED_DIR, XATLAS_AVAILABLE
+from mesh_processor import process_and_unwrap_mesh, PROCESSED_DIR, XATLAS_AVAILABLE, MeshValidationError
 from mesh_optimizer import optimize_mesh_file, OPTIMIZED_DIR
+from model_exporter import (
+    export_model,
+    load_and_validate_mesh,
+    EXPORTS_DIR,
+    UPLOADS_DIR,
+    SUPPORTED_INPUT_FORMATS,
+)
 
 # Logging setup
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -27,8 +36,8 @@ logger = logging.getLogger("polygen.api")
 
 app = FastAPI(
     title="PolyGen - Generative Text-to-3D Asset Pipeline",
-    description="API for converting textual descriptions into decimated, UV-unwrapped, PBR-textured 3D assets.",
-    version="3.0.0"
+    description="API for converting textual descriptions into decimated, UV-unwrapped, PBR-textured 3D assets (OBJ, GLB, GLTF).",
+    version="4.0.0"
 )
 
 # CORS setup for frontend clients (React Vite on 5173, etc.)
@@ -119,6 +128,18 @@ class GeneratePBRRequest(BaseModel):
     model_id: Optional[str] = Field(None, description="Optional model identifier prefix")
 
 
+class ExportModelRequest(BaseModel):
+    mesh_filename: str = Field(..., description="Source mesh filename (.obj, .glb, or .gltf)")
+    format: str = Field("glb", description="Target export format: 'glb', 'gltf', or 'obj'")
+    texture_filename: Optional[str] = Field(None, description="Albedo texture PNG filename")
+    normal_filename: Optional[str] = Field(None, description="Normal map PNG filename")
+    roughness_filename: Optional[str] = Field(None, description="Roughness map PNG filename")
+    metalness_filename: Optional[str] = Field(None, description="Metalness map PNG filename")
+    roughness: Optional[float] = Field(0.55, ge=0.0, le=1.0, description="PBR roughness factor")
+    metalness: Optional[float] = Field(0.35, ge=0.0, le=1.0, description="PBR metalness factor")
+    base_color: Optional[str] = Field("#e2e8f0", description="Fallback hex color tint")
+
+
 # =====================================================================
 # Static File Mounting & UI Route
 # =====================================================================
@@ -136,7 +157,7 @@ def root():
         return FileResponse(str(index_file))
     return {
         "service": "PolyGen Generative Text-to-3D Asset Pipeline",
-        "version": "3.0.0",
+        "version": "4.0.0",
         "docs_url": "/docs",
         "endpoints": {
             "generate_3d": "POST /api/generate",
@@ -144,11 +165,14 @@ def root():
             "generate_pbr_maps": "POST /api/generate-pbr-maps",
             "process_mesh": "POST /api/process-mesh",
             "optimize_mesh": "POST /api/optimize-mesh",
+            "export_model": "POST /api/export",
+            "validate_upload": "POST /api/validate-upload",
             "generate_full_asset": "POST /api/generate-full-asset",
             "models": "GET /api/models/{filename}",
             "textures": "GET /api/textures/{filename}",
             "processed": "GET /api/processed/{filename}",
             "optimized": "GET /api/optimized/{filename}",
+            "exports": "GET /api/exports/{filename}",
             "history": "GET /api/history",
             "health": "GET /api/health",
             "open_folder": "POST /api/open-folder"
@@ -183,16 +207,22 @@ def health_check():
     total_textures = len(list(TEXTURES_DIR.glob("*.png")))
     total_processed = len(list(PROCESSED_DIR.glob("*.obj")))
     total_optimized = len(list(OPTIMIZED_DIR.glob("*.obj")))
+    total_exports = (
+        len(list(EXPORTS_DIR.glob("*.glb")))
+        + len(list(EXPORTS_DIR.glob("*.gltf")))
+        + len(list(EXPORTS_DIR.glob("*.obj")))
+    )
 
     return {
         "status": "healthy",
         "service": "polygen-backend",
-        "version": "3.0.0",
+        "version": "4.0.0",
         "storage_stats": {
             "models_count": total_models,
             "textures_count": total_textures,
             "processed_count": total_processed,
-            "optimized_count": total_optimized
+            "optimized_count": total_optimized,
+            "exports_count": total_exports,
         },
         "providers": {
             "3d_mesh_generator": {
@@ -212,6 +242,10 @@ def health_check():
             },
             "mesh_optimizer": {
                 "qem_decimation": "active (Garland-Heckbert QEM)"
+            },
+            "model_exporter": {
+                "formats": ["GLB", "GLTF", "OBJ"],
+                "pbr_embedding": "active"
             }
         },
         "timestamp": time.time()
@@ -598,12 +632,159 @@ def get_optimized_mesh_file(filename: str, download: bool = Query(False)):
     return FileResponse(path=file_path, media_type="text/plain; charset=utf-8", headers=headers)
 
 
+# =====================================================================
+# Week 4 Endpoints: GLB / GLTF / OBJ Export & Upload Validation
+# =====================================================================
+
+@app.post("/api/export")
+def api_export_model(req: ExportModelRequest):
+    """
+    Exports a generated, processed, or optimized 3D model into GLB, GLTF, or OBJ format
+    with PBR material factors and embedded/linked textures.
+    """
+    try:
+        return export_model(
+            mesh_filename=req.mesh_filename,
+            export_format=req.format,
+            texture_filename=req.texture_filename,
+            normal_filename=req.normal_filename,
+            roughness_filename=req.roughness_filename,
+            metalness_filename=req.metalness_filename,
+            roughness_factor=0.55 if req.roughness is None else req.roughness,
+            metalness_factor=0.35 if req.metalness is None else req.metalness,
+            base_color=req.base_color,
+        )
+    except FileNotFoundError as fnf:
+        raise HTTPException(status_code=404, detail=str(fnf))
+    except (ValueError, MeshValidationError) as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        logger.exception(f"Model export error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to export 3D model: {str(e)}")
+
+
+@app.get("/api/exports/{filename}")
+def get_exported_model_file(filename: str, download: bool = Query(False)):
+    """Serves exported GLB, GLTF, OBJ, and MTL files from outputs/exports/."""
+    safe_filename = Path(filename).name
+    ext = Path(safe_filename).suffix.lower()
+    if ext not in {".glb", ".gltf", ".obj", ".mtl"}:
+        raise HTTPException(status_code=400, detail="Only .glb, .gltf, .obj, and .mtl files are accessible.")
+
+    file_path = EXPORTS_DIR / safe_filename
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Exported model '{safe_filename}' not found.")
+
+    media_types = {
+        ".glb": "model/gltf-binary",
+        ".gltf": "model/gltf+json",
+        ".obj": "text/plain; charset=utf-8",
+        ".mtl": "text/plain; charset=utf-8",
+    }
+    headers = {"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=3600"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{safe_filename}"'
+
+    return FileResponse(path=file_path, media_type=media_types[ext], headers=headers)
+
+
+@app.post("/api/validate-upload")
+async def api_validate_upload(file: UploadFile = File(...)):
+    """
+    Validates an uploaded 3D model file (.obj, .glb, .gltf), checks geometry integrity,
+    saves it safely into outputs/uploads/, and returns metadata + viewer URL.
+    """
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Uploaded file must have a valid filename.")
+
+    safe_orig = Path(file.filename).name
+    ext = Path(safe_orig).suffix.lower()
+    if ext not in SUPPORTED_INPUT_FORMATS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file format '{ext}'. Allowed formats: .obj, .glb, .gltf"
+        )
+
+    max_bytes = 50 * 1024 * 1024  # 50 MB limit
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file exceeds 50 MB size limit.")
+
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(safe_orig).stem)[:32].strip("_") or "upload"
+    unique_name = f"{slug}_{uuid.uuid4().hex[:8]}{ext}"
+    dest_path = UPLOADS_DIR / unique_name
+
+    try:
+        with open(dest_path, "wb") as f:
+            f.write(content)
+        mesh = load_and_validate_mesh(dest_path)
+    except (ValueError, MeshValidationError) as ve:
+        if dest_path.exists():
+            dest_path.unlink()
+        raise HTTPException(status_code=400, detail=f"Invalid 3D model file: {ve}")
+    except Exception as e:
+        if dest_path.exists():
+            dest_path.unlink()
+        raise HTTPException(status_code=500, detail=f"Failed to validate uploaded model: {str(e)}")
+
+    has_uvs = bool(
+        hasattr(mesh.visual, "uv")
+        and mesh.visual.uv is not None
+        and len(mesh.visual.uv) == len(mesh.vertices)
+    )
+
+    return {
+        "success": True,
+        "filename": unique_name,
+        "original_filename": safe_orig,
+        "format": ext.lstrip(".").upper(),
+        "model_url": f"/api/uploads/{unique_name}",
+        "download_url": f"/api/uploads/{unique_name}?download=true",
+        "file_size": len(content),
+        "vertex_count": int(len(mesh.vertices)),
+        "face_count": int(len(mesh.faces)),
+        "has_uvs": has_uvs,
+    }
+
+
+@app.get("/api/uploads/{filename}")
+def get_uploaded_model_file(filename: str, download: bool = Query(False)):
+    """Serves validated uploaded .obj, .glb, or .gltf files from outputs/uploads/."""
+    safe_filename = Path(filename).name
+    ext = Path(safe_filename).suffix.lower()
+    if ext not in SUPPORTED_INPUT_FORMATS:
+        raise HTTPException(status_code=400, detail="Only .obj, .glb, and .gltf files are accessible.")
+
+    file_path = UPLOADS_DIR / safe_filename
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Uploaded model '{safe_filename}' not found.")
+
+    media_types = {
+        ".glb": "model/gltf-binary",
+        ".gltf": "model/gltf+json",
+        ".obj": "text/plain; charset=utf-8",
+    }
+    headers = {"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=3600"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{safe_filename}"'
+
+    return FileResponse(path=file_path, media_type=media_types[ext], headers=headers)
+
+
 @app.get("/api/history")
 def list_history(limit: int = Query(20, ge=1, le=100)):
     """
-    List recently generated 3D models with metadata.
+    List recently generated, processed, optimized, and exported 3D models with metadata.
     """
-    files = list(MODELS_DIR.glob("*.obj")) + list(PROCESSED_DIR.glob("*.obj")) + list(OPTIMIZED_DIR.glob("*.obj"))
+    files = (
+        list(MODELS_DIR.glob("*.obj"))
+        + list(PROCESSED_DIR.glob("*.obj"))
+        + list(OPTIMIZED_DIR.glob("*.obj"))
+        + list(EXPORTS_DIR.glob("*.glb"))
+        + list(EXPORTS_DIR.glob("*.gltf"))
+    )
     files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
 
     history = []
@@ -615,6 +796,7 @@ def list_history(limit: int = Query(20, ge=1, le=100)):
         st = f.stat()
         is_processed = f.parent.name == "processed"
         is_optimized = f.parent.name == "optimized"
+        is_exported = f.parent.name == "exports"
         base_id = f.stem
         for suffix in ("_processed", "_optimized"):
             if base_id.endswith(suffix):
@@ -631,7 +813,9 @@ def list_history(limit: int = Query(20, ge=1, le=100)):
         has_rough = rough_candidate.exists() and rough_candidate.is_file()
         has_metal = metal_candidate.exists() and metal_candidate.is_file()
 
-        if is_optimized:
+        if is_exported:
+            model_url = f"/api/exports/{f.name}"
+        elif is_optimized:
             model_url = f"/api/optimized/{f.name}"
         elif is_processed:
             model_url = f"/api/processed/{f.name}"
@@ -641,8 +825,10 @@ def list_history(limit: int = Query(20, ge=1, le=100)):
         history.append({
             "model_id": f.stem,
             "filename": f.name,
+            "format": f.suffix.lstrip(".").upper(),
             "is_processed": is_processed,
             "is_optimized": is_optimized,
+            "is_exported": is_exported,
             "model_url": model_url,
             "download_url": f"{model_url}?download=true",
             "texture_filename": tex_candidate.name if has_texture else None,
